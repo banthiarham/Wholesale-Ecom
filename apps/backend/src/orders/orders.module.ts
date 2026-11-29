@@ -3,6 +3,8 @@ import { OrdersService } from './orders.service';
 import { OrdersController } from './orders.controller';
 import { PaymentReceiptsController } from './payment-receipts.controller';
 import { PaymentReceiptsService } from './payment-receipts.service';
+import { CustomerReceiptsController } from './customer-receipts.controller';
+import { CustomerReceiptsService } from './customer-receipts.service';
 import { CsvOrderParserService } from './csv-order-parser.service';
 import { ExcelOrderParserService } from './excel-order-parser.service';
 import { InventoryModule } from '../inventory/inventory.module';
@@ -15,8 +17,8 @@ import { SettingsModule } from '../settings/settings.module';
 
 @Module({
   imports: [InventoryModule, PricingModule, NotificationsModule, DeliveryPartnersModule, LoyaltyModule, RulesModule, SettingsModule],
-  controllers: [OrdersController, PaymentReceiptsController],
-  providers: [OrdersService, PaymentReceiptsService, CsvOrderParserService, ExcelOrderParserService],
+  controllers: [OrdersController, PaymentReceiptsController, CustomerReceiptsController],
+  providers: [OrdersService, PaymentReceiptsService, CustomerReceiptsService, CsvOrderParserService, ExcelOrderParserService],
   exports: [OrdersService, PaymentReceiptsService],
 })
 export class OrdersModule {}

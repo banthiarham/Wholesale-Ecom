@@ -152,6 +152,7 @@ model User {
   passwordResets      PasswordReset[]
   cart                Cart?
   orders              Order[]
+  customerReceipts    CustomerReceipt[]
   reviews             Review[]
   loyalty             LoyaltyAccount?
   addresses           Address[]
@@ -681,11 +682,60 @@ model PaymentReceipt {
   verifiedBy   String?
   verifiedAt   DateTime?
   rejectReason String?
+  /// Set when this part payment is an allocation of a customer receipt (Admin > Users > Receipts).
+  customerReceiptId String?
+  customerReceipt   CustomerReceipt? @relation(fields: [customerReceiptId], references: [id], onDelete: SetNull)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
   @@index([paymentId])
   @@index([status])
+  @@index([customerReceiptId])
+}
+
+/// Money received from a customer, recorded by an admin. It can be split across the customer's orders
+/// (each split is a PaymentReceipt row, so order paid status and the ledger follow automatically); whatever
+/// is not allocated stays on account as an advance. Receipts are never deleted: a wrong one is reversed.
+model CustomerReceipt {
+  id            String    @id @default(uuid())
+  /// Human-friendly number, e.g. RCT-000012 (from the CustomerReceipt_number_seq sequence)
+  receiptNumber String    @unique
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  amount        Decimal   @db.Decimal(12, 2)
+  /// PaymentMethod.code
+  method        String
+  reference     String?
+  receivedAt    DateTime
+  note          String?
+  proofUrl      String?
+  proofName     String?
+  /// ACTIVE | REVERSED
+  status        String    @default("ACTIVE")
+  reversedAt    DateTime?
+  reversedBy    String?
+  reverseReason String?
+  createdBy     String?
+  updatedBy     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  allocations PaymentReceipt[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([receivedAt])
+}
+
+/// Ways a payment can be received. The built-in ones are seeded; admins can add more.
+model PaymentMethod {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  label     String
+  isActive  Boolean  @default(true)
+  isSystem  Boolean  @default(false)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
 }
 
 model Refund {

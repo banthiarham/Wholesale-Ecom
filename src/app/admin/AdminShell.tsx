@@ -47,6 +47,7 @@ import {
   Sun,
   Layers,
   Receipt,
+  Banknote,
   Mail,
 } from "lucide-react"
 import { useAuth, usePermissions } from "@/lib/auth"
@@ -113,6 +114,7 @@ const navGroups: NavGroup[] = [
     title: "System",
     items: [
       { label: "Users", href: "/admin/users", icon: Users },
+      { label: "Receipts", href: "/admin/receipts", icon: Banknote },
       { label: "Ledger", href: "/admin/ledger", icon: BookOpen },
       { label: "Roles", href: "/admin/roles", icon: Shield },
       { label: "Role Requests", href: "/admin/role-requests", icon: ClipboardList },
