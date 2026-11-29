@@ -12,6 +12,8 @@ interface RolePricingInfo {
   finalPrice: number
   /** Quantity the buyer's role must reach to get rolePrice; shown under the price as "Min quantity - N". */
   minQty?: number | null
+  /** The role's own minimum order quantity for the product (replaces the product MOQ). */
+  moq?: number | null
 }
 
 type RolePricingMap = Record<string, RolePricingInfo>
@@ -73,6 +75,7 @@ export function useRolePricing(
                 savingsPercent: result.discountPercent,
                 finalPrice: result.finalPrice,
                 minQty: result.appliedRule === "role" ? result.roleMinQty ?? null : result.appliedRule === "contract" ? result.contractMinQty ?? null : null,
+                moq: result.roleMoq ?? null,
               } as RolePricingInfo,
             }
           }
@@ -104,6 +107,7 @@ export function useRolePricing(
                 savingsPercent: result.basePrice > 0 ? Math.round(((result.basePrice - result.roleDisplayPrice) / result.basePrice) * 100) : 0,
                 finalPrice: result.roleDisplayPrice,
                 minQty: result.roleMinQty ?? null,
+                moq: result.roleMoq ?? null,
               } as RolePricingInfo,
             }
           }

@@ -6,6 +6,8 @@ export interface RolePricingInfo {
   savingsPercent?: number
   appliedRoleName?: string | null
   minQty?: number | null
+  /** The role's own minimum order quantity for the product (replaces the product MOQ). */
+  moq?: number | null
 }
 
 export interface RuleDiscountInfo {

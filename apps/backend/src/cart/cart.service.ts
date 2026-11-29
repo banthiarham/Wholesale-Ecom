@@ -396,8 +396,11 @@ export class CartService {
       throw new BadRequestException('Product is not available');
     const variant = await this.resolveVariant(product, variantId);
     // Skip MOQ check for package component items — the package determines the purchase quantity
-    if (!packageGroupId && quantity < product.moq)
-      throw new BadRequestException(`Minimum order quantity is ${product.moq}`);
+    if (!packageGroupId) {
+      // A role's own minimum order quantity (Role Pricing) replaces the product's MOQ for that role's users.
+      const moq = (await this.pricingService.getRoleMoq(productId, userId)) ?? product.moq;
+      if (quantity < moq) throw new BadRequestException(`Minimum order quantity is ${moq}`);
+    }
     const stockOf = () =>
       variant ? variant.inventoryQuantity - variant.reservedQuantity : product.inventoryQuantity - product.reservedQuantity;
     const availableStock = stockOf();
@@ -506,10 +509,9 @@ export class CartService {
     if (!item) throw new BadRequestException('Cart item not found');
     if ((item.metadata as any)?.bogo === true)
       throw new BadRequestException('Free items follow the offer and cannot be edited');
-    if (quantity < item.product.moq)
-      throw new BadRequestException(
-        `Minimum order quantity is ${item.product.moq}`,
-      );
+    const moq = (await this.pricingService.getRoleMoq(item.productId, userId || item.cart.userId || undefined)) ?? item.product.moq;
+    if (quantity < moq)
+      throw new BadRequestException(`Minimum order quantity is ${moq}`);
     const availableStock3 = item.variant
       ? item.variant.inventoryQuantity - item.variant.reservedQuantity
       : item.product.inventoryQuantity - item.product.reservedQuantity;

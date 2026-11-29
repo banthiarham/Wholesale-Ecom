@@ -34,8 +34,10 @@ interface Props {
 export default function CartItemCard({ item, onUpdate, onRemove, updating, ruleProductDiscount, bogoOffers, freeLines = [], quantityDiscount, minQtyRule, maxQtyRule }: Props) {
   // Shared stepper: reseeds from the server-confirmed item.quantity whenever it changes,
   // steps by exactly 1 via functional state updates, and debounces the commit to onUpdate.
+  // The buyer's role can have its own minimum order quantity (Role Pricing); it replaces the product's MOQ.
+  const moq: number = (item as any).metadata?.pricing?.roleMoq ?? item.product.moq
   const { qty, increment, decrement, setTyped, flush, atMin } = useQuantityStepper(
-    item.quantity, item.quantity, item.product.moq, item.product.inventoryQuantity,
+    item.quantity, item.quantity, moq, item.product.inventoryQuantity,
     (newQty) => onUpdate(item.id, newQty)
   )
 
@@ -102,7 +104,7 @@ export default function CartItemCard({ item, onUpdate, onRemove, updating, ruleP
             <div>
               <Link href={`/products/${item.product.handle}`} className="font-semibold text-gray-900 hover:text-primary-600 transition-colors">{item.product.title}</Link>
               {item.product.sku && <p className="text-xs text-gray-400 mt-0.5">SKU: {item.product.sku}</p>}
-              <p className="text-xs text-gray-400">MOQ: {pricingMetadata?.roleMinQty ?? item.product.moq}</p>
+              <p className="text-xs text-gray-400">MOQ: {moq}</p>
             </div>
             <button onClick={() => onRemove(item.id)} disabled={updating} className="text-gray-300 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition" title="Remove"><Trash2 size={16} /></button>
           </div>
@@ -187,11 +189,11 @@ export default function CartItemCard({ item, onUpdate, onRemove, updating, ruleP
                 <button
                   onClick={decrement}
                   disabled={updating || atMin}
-                  title={atMin ? `Minimum order quantity is ${item.product.moq}` : undefined}
+                  title={atMin ? `Minimum order quantity is ${moq}` : undefined}
                   className="w-8 h-8 flex items-center justify-center hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                 ><Minus size={14} /></button>
                 <input
-                  type="number" min={item.product.moq} max={item.product.inventoryQuantity} value={qty}
+                  type="number" min={moq} max={item.product.inventoryQuantity} value={qty}
                   onChange={(e) => setTyped(Number(e.target.value))}
                   onBlur={flush}
                   onKeyDown={(e) => { if (e.key === "Enter") flush() }}
@@ -204,9 +206,9 @@ export default function CartItemCard({ item, onUpdate, onRemove, updating, ruleP
           </div>
 
           {/* Min/Max qty warnings */}
-          {(qty < item.product.moq || minQtyRule || maxQtyRule) && (
+          {(qty < moq || minQtyRule || maxQtyRule) && (
             <div className="mt-1.5 space-y-0.5">
-              {qty < item.product.moq && <p className="text-xs text-amber-600 flex items-center gap-1"><AlertTriangle size={12} /> Minimum order quantity is {item.product.moq} units</p>}
+              {qty < moq && <p className="text-xs text-amber-600 flex items-center gap-1"><AlertTriangle size={12} /> Minimum order quantity is {moq} units</p>}
               {minQtyRule && qty < minQtyRule.minQty && <p className="text-xs text-amber-600 flex items-center gap-1"><AlertTriangle size={12} /> Min. {minQtyRule.minQty} units</p>}
               {maxQtyRule && qty > maxQtyRule.maxQty && <p className="text-xs text-red-600 flex items-center gap-1"><AlertTriangle size={12} /> Max. {maxQtyRule.maxQty} units</p>}
             </div>

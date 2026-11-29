@@ -54,6 +54,10 @@ export class CreateProductDto {
   companyName?: string | null;
 
   @IsOptional()
+  @IsString()
+  hsnCode?: string | null;
+
+  @IsOptional()
   @IsNumber()
   sizeGb?: number | null;
 

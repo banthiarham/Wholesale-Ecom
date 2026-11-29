@@ -392,7 +392,8 @@ export class OrdersService {
       const product = await this.prisma.product.findUnique({ where: { id: item.productId } });
       if (!product) { errors.push(`Product ${item.productId} not found`); continue; }
       if (product.status !== 'PUBLISHED') { errors.push(`Product "${product.title}" is not available`); continue; }
-      if (product.moq > item.quantity) { errors.push(`Product "${product.title}" requires minimum order quantity of ${product.moq}`); continue; }
+      const moq = (await this.pricingService.getRoleMoq(product.id, userId)) ?? product.moq;
+      if (moq > item.quantity) { errors.push(`Product "${product.title}" requires minimum order quantity of ${moq}`); continue; }
       if (product.manageInventory && product.inventoryQuantity < item.quantity) {
         errors.push(`Product "${product.title}" has only ${product.inventoryQuantity} in stock`);
         continue;
@@ -509,7 +510,7 @@ export class OrdersService {
     const order = await this.prisma.order.findUnique({
       where: { id },
       include: {
-        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true } } } },
+        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true, hsnCode: true } } } },
         payment: { include: { refunds: { orderBy: { createdAt: 'desc' } }, receipts: { orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }] } } },
         user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, companyName: true, gstin: true } },
         deliveryPartner: true,
@@ -1054,7 +1055,7 @@ export class OrdersService {
       where: { id },
       data: updateData,
       include: {
-        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true } } } },
+        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true, hsnCode: true } } } },
         payment: true,
         user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
         deliveryPartner: true,

@@ -59,6 +59,10 @@ export class UpdateProductDto {
   companyName?: string | null;
 
   @IsOptional()
+  @IsString()
+  hsnCode?: string | null;
+
+  @IsOptional()
   @IsNumber()
   sizeGb?: number | null;
 

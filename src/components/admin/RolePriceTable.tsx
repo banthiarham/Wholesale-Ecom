@@ -176,6 +176,14 @@ export default function RolePriceTable({
     const isActive = activeToggles[rowId] ?? row?.isActive ?? true
     const isNew = rowId.startsWith("new-")
 
+    // Tiers are quantity price breaks above the role's minimum order quantity (the first row).
+    const roleRows = getRoleTiers(roleId)
+    const base = roleRows.find((rp) => rp.id !== rowId) && roleRows[0]?.id !== rowId ? roleRows[0] : null
+    if (base && minQty <= base.minQty) {
+      alert(`A tier must start above the minimum order quantity (${base.minQty}).`)
+      return
+    }
+
     setSavingId(rowId)
     try {
       if (!isNew) {
@@ -226,6 +234,15 @@ export default function RolePriceTable({
   }
 
   const handleDelete = async (rowId: string) => {
+    // The first row is the role's base price + minimum order quantity: the tiers hang off it.
+    const target = rolePrices.find((rp) => rp.id === rowId)
+    if (target) {
+      const roleRows = getRoleTiers(target.roleId)
+      if (roleRows.length > 1 && roleRows[0].id === rowId) {
+        alert("Remove this role's tiers first. The first row is the role's base price and minimum order quantity.")
+        return
+      }
+    }
     // An unsaved local tier — just drop it, nothing to delete server-side.
     if (rowId.startsWith("new-")) {
       setRolePrices((prev) => prev.filter((rp) => rp.id !== rowId))
@@ -324,7 +341,7 @@ export default function RolePriceTable({
                   <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Base Price</th>
                   <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Custom Price</th>
                   <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Discount %</th>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Min Qty</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Min Order Qty / Tier Qty</th>
                   <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Enable/Disable</th>
                   <th className="px-4 py-3 text-right font-medium text-gray-600 dark:text-gray-400">Actions</th>
                 </tr>
@@ -373,7 +390,7 @@ export default function RolePriceTable({
                             </div>
                           ) : (
                             <div className="flex items-center gap-2 pl-8 text-gray-400 dark:text-gray-500">
-                              <span className="text-xs">↳ tier</span>
+                              <span className="text-xs">↳ tier &middot; price from {rp.minQty}+ units</span>
                             </div>
                           )}
                         </td>
@@ -447,6 +464,7 @@ export default function RolePriceTable({
                               onClick={() => startEditing(rp.id, role.id, "minQty")}
                             >
                               {isSaved ? rp.minQty : <span className="text-gray-400 dark:text-gray-500 italic">1</span>}
+                              {isPrimary && <span className="text-[10px] px-1.5 py-0.5 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 rounded font-medium uppercase">MOQ</span>}
                               <Edit2 size={12} className="text-gray-300 dark:text-gray-600" />
                             </span>
                           )}

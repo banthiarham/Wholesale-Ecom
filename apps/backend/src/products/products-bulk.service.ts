@@ -8,7 +8,7 @@ const ROLE_PREFIX = 'Role Price: ';
 const ROLE_QTY_PREFIX = 'Role Quantity: ';
 
 const BASE_HEADERS = [
-  'ID', 'SKU', 'Title', 'URL Handle', 'Status', 'Categories', 'Company Name', 'Vendor Name', 'Tags', 'Description',
+  'ID', 'SKU', 'Title', 'URL Handle', 'Status', 'Categories', 'Company Name', 'HSN Code', 'Vendor Name', 'Tags', 'Description',
   'Unit Price', 'Compare At Price', 'MOQ', 'Inventory Quantity', 'Allow Backorder', 'Manage Inventory',
   'Tier Prices', 'Images',
 ];
@@ -48,6 +48,7 @@ export class ProductsBulkService {
         Status: p.status,
         Categories: cats.join('|'),
         'Company Name': p.companyName || '',
+        'HSN Code': p.hsnCode || '',
         'Vendor Name': p.vendorName || '',
         Tags: (p.tags || []).join('|'),
         Description: p.description || '',
@@ -152,7 +153,7 @@ export class ProductsBulkService {
         if (newSku && newSku !== product.sku) data.sku = newSku;
         const status = (row.get('Status') || '').toUpperCase();
         if (status) { if (!STATUSES.includes(status)) bad(`invalid Status "${status}"`); data.status = status; }
-        for (const [col, field] of [['Company Name', 'companyName'], ['Vendor Name', 'vendorName'], ['Description', 'description']] as const) {
+        for (const [col, field] of [['Company Name', 'companyName'], ['HSN Code', 'hsnCode'], ['Vendor Name', 'vendorName'], ['Description', 'description']] as const) {
           const v = row.get(col);
           if (v === undefined || v === '') continue;
           data[field] = isClear(v) ? null : v;

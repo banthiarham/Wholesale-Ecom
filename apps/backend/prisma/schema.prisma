@@ -279,6 +279,8 @@ model Product {
   // Optional extra product details (admin product form): maker/company name and size in GB.
   companyName       String?
   sizeGb            Float?
+  // HSN/SAC code printed against the product on invoices.
+  hsnCode           String?
   rating            Float         @default(0)
   reviewCount       Int           @default(0)
   tags              String[]

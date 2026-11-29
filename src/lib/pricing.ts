@@ -71,6 +71,8 @@ export interface PricingBreakdown {
   roleMinQty?: number | null
   /** false while the buyer is below roleMinQty — finalPrice is then still the retail price. */
   roleQtyReached?: boolean
+  /** The buyer's role's minimum order quantity for this product (replaces the product MOQ), or null. */
+  roleMoq?: number | null
   contractPrice: number | null
   /** The buyer's contract price to display (even below its min quantity) and that min quantity. */
   contractDisplayPrice?: number | null

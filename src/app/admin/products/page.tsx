@@ -37,6 +37,7 @@ interface Product {
   categories?: { id: string; name: string }[]
   rating?: number
   companyName?: string | null
+  hsnCode?: string | null
   sizeGb?: number | null
   hasVariants?: boolean
 }
@@ -71,6 +72,8 @@ function AdminProductsContent() {
   const [variantState, setVariantState] = useState<VariantEditorState>(emptyVariantState)
   const [variantsLoading, setVariantsLoading] = useState(false)
   const [savingCat, setSavingCat] = useState(false)
+  const [formTab, setFormTab] = useState<"details" | "variants" | "roles">("details")
+  const inputCls = "px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
 
   // Bulk edit state (CSV download/upload)
   const [showBulkEdit, setShowBulkEdit] = useState(false)
@@ -86,6 +89,7 @@ function AdminProductsContent() {
     unitPrice: "",
     compareAtPrice: "",
     companyName: "",
+    hsnCode: "",
     sizeGb: "",
     moq: "1",
     inventoryQuantity: "0",
@@ -154,9 +158,12 @@ function AdminProductsContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    // The form is noValidate so a required field on another tab can't silently block saving; check here instead.
+    const missing = !form.title.trim() ? "Product title" : !form.moq ? "MOQ" : !hasVariants && !form.unitPrice ? "Unit price" : !hasVariants && form.inventoryQuantity === "" ? "Inventory quantity" : null
+    if (missing) { setFormTab("details"); alert(`${missing} is required`); return }
     if (hasVariants) {
       const problem = validateVariantState(variantState)
-      if (problem) { alert(problem); return }
+      if (problem) { setFormTab("variants"); alert(problem); return }
     }
     setUploading(true)
     const body: any = {
@@ -164,6 +171,7 @@ function AdminProductsContent() {
       unitPrice: Number(form.unitPrice),
       compareAtPrice: form.compareAtPrice ? Number(form.compareAtPrice) : undefined,
       companyName: form.companyName.trim(),
+      hsnCode: form.hsnCode.trim(),
       sizeGb: form.sizeGb !== "" ? Number(form.sizeGb) : undefined,
       moq: Number(form.moq),
       inventoryQuantity: Number(form.inventoryQuantity),
@@ -174,6 +182,7 @@ function AdminProductsContent() {
     if (!body.compareAtPrice) delete body.compareAtPrice
     // Company name and size are optional: leaving them empty clears them on edit and omits them on create.
     if (!body.companyName) { if (editingProduct) body.companyName = null; else delete body.companyName }
+    if (!body.hsnCode) { if (editingProduct) body.hsnCode = null; else delete body.hsnCode }
     if (body.sizeGb === undefined || Number.isNaN(body.sizeGb)) { if (editingProduct) body.sizeGb = null; else delete body.sizeGb }
     // First selected category is the primary one. On create an empty list is simply omitted.
     if (body.categoryIds.length === 0 && !editingProduct) delete body.categoryIds
@@ -314,7 +323,10 @@ function AdminProductsContent() {
     }
   }
 
+  const closeForm = () => { setShowForm(false); setEditingProduct(null); setForm(emptyForm); setImageItems([]); setTierRows([]); setHasVariants(false); setVariantState(emptyVariantState); setFormTab("details") }
+
   const openEdit = (p: Product) => {
+    setFormTab("details")
     setEditingProduct(p)
     setForm({
       title: p.title,
@@ -324,6 +336,7 @@ function AdminProductsContent() {
       unitPrice: String(p.unitPrice),
       compareAtPrice: p.compareAtPrice ? String(p.compareAtPrice) : "",
       companyName: p.companyName || "",
+      hsnCode: p.hsnCode || "",
       sizeGb: p.sizeGb != null ? String(p.sizeGb) : "",
       moq: String(p.moq),
       inventoryQuantity: String(p.inventoryQuantity),
@@ -358,6 +371,7 @@ function AdminProductsContent() {
   }
 
   const openAdd = () => {
+    setFormTab("details")
     setEditingProduct(null)
     setForm(emptyForm)
     setTierRows([])
@@ -488,56 +502,141 @@ function AdminProductsContent() {
         <div className="admin-card-static p-6">
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-semibold text-gray-900 dark:text-gray-100">{editingProduct ? "Edit Product" : "New Product"}</h3>
-            <button onClick={() => { setShowForm(false); setEditingProduct(null); setForm(emptyForm); setImageItems([]); setTierRows([]); setHasVariants(false); setVariantState(emptyVariantState) }} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"><X size={18} /></button>
+            <button onClick={closeForm} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"><X size={18} /></button>
           </div>
-          <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <FormField label="Product Title" required>
-              <input required placeholder="Product Title" value={form.title} onChange={(e) => { const t = e.target.value; setForm({ ...form, title: t, handle: editingProduct ? form.handle : generateHandle(t) }) }} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            <FormField label="URL Handle" hint="Web address of the product page">
-              <input placeholder="URL Handle" value={form.handle} onChange={(e) => setForm({ ...form, handle: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            <FormField label="SKU" hint="Your internal stock code">
-              <input placeholder="SKU" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            <FormField label="Categories" hint="Pick one or more. The first one is the main category.">
-              <CategoryDropdown
-                options={categoryOptions}
-                selectedIds={form.categoryIds}
-                onChange={(ids) => setForm({ ...form, categoryIds: ids })}
-              />
-            </FormField>
-            <FormField label="Company Name" hint="Optional: the maker or brand company">
-              <input placeholder="e.g. Zebronics" value={form.companyName} onChange={(e) => setForm({ ...form, companyName: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            <FormField label="Size (GB)" hint="Optional: storage size in GB (1 TB = 1024)">
-              <input type="number" min="0" step="any" placeholder="e.g. 128" value={form.sizeGb} onChange={(e) => setForm({ ...form, sizeGb: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            {!hasVariants && <FormField label="Unit Price (Rs.)" required hint="Selling price per unit">
-              <input required type="number" step="0.01" placeholder="Unit Price" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>}
-            <FormField label="Compare At Price (Rs.)" hint="Original / MRP price, shown struck through">
-              <input type="number" step="0.01" placeholder="Compare At Price" value={form.compareAtPrice} onChange={(e) => setForm({ ...form, compareAtPrice: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            <FormField label="MOQ (Minimum Order Quantity)" required hint="Smallest quantity a buyer can order">
-              <input required type="number" placeholder="MOQ (Minimum Order Quantity)" value={form.moq} onChange={(e) => setForm({ ...form, moq: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
-            {!hasVariants && <FormField label="Inventory Quantity" required hint="Units currently in stock">
-              <input required type="number" placeholder="Inventory Quantity" value={form.inventoryQuantity} onChange={(e) => setForm({ ...form, inventoryQuantity: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>}
-            <FormField label="Status">
-              <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
-              <option value="PUBLISHED">Published</option>
-              <option value="DRAFT">Draft</option>
-              <option value="ARCHIVED">Archived</option>
-            </select>
-            </FormField>
-            <FormField label="Description" className="sm:col-span-2 lg:col-span-3">
-              <textarea placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm h-24 resize-none focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            </FormField>
 
-            {/* Variants */}
-            <div className="sm:col-span-2 lg:col-span-3 space-y-3">
+          {/* Tabs: product details / variants / role pricing */}
+          <div role="tablist" className="flex gap-1 border-b border-gray-200 dark:border-gray-700 mb-5 overflow-x-auto">
+            {([
+              { id: "details", label: "Product Details", badge: null },
+              { id: "variants", label: "Variants", badge: hasVariants ? String(variantState.rows.length) : null },
+              { id: "roles", label: "Role Pricing", badge: null },
+            ] as { id: "details" | "variants" | "roles"; label: string; badge: string | null }[]).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={formTab === t.id}
+                onClick={() => setFormTab(t.id)}
+                className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition ${formTab === t.id ? "border-primary-600 text-primary-700 dark:text-primary-400" : "border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"}`}
+              >
+                {t.label}
+                {t.badge !== null && <span className="ml-2 text-[10px] font-semibold rounded-full bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 px-1.5 py-0.5">{t.badge}</span>}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            {/* ── Tab 1: Product details + images ── */}
+            <div className={formTab === "details" ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" : "hidden"}>
+              <FormField label="Product Title" required>
+                <input required placeholder="Product Title" value={form.title} onChange={(e) => { const t = e.target.value; setForm({ ...form, title: t, handle: editingProduct ? form.handle : generateHandle(t) }) }} className={inputCls} />
+              </FormField>
+              <FormField label="URL Handle" hint="Web address of the product page">
+                <input placeholder="URL Handle" value={form.handle} onChange={(e) => setForm({ ...form, handle: e.target.value })} className={inputCls} />
+              </FormField>
+              <FormField label="SKU" hint="Your internal stock code">
+                <input placeholder="SKU" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} className={inputCls} />
+              </FormField>
+              <FormField label="HSN Code" hint="HSN/SAC code shown against this product on invoices">
+                <input placeholder="e.g. 8517" value={form.hsnCode} onChange={(e) => setForm({ ...form, hsnCode: e.target.value })} className={inputCls} />
+              </FormField>
+              <FormField label="Categories" hint="Pick one or more. The first one is the main category.">
+                <CategoryDropdown
+                  options={categoryOptions}
+                  selectedIds={form.categoryIds}
+                  onChange={(ids) => setForm({ ...form, categoryIds: ids })}
+                />
+              </FormField>
+              <FormField label="Company Name" hint="Optional: the maker or brand company">
+                <input placeholder="e.g. Zebronics" value={form.companyName} onChange={(e) => setForm({ ...form, companyName: e.target.value })} className={inputCls} />
+              </FormField>
+              <FormField label="Size (GB)" hint="Optional: storage size in GB (1 TB = 1024)">
+                <input type="number" min="0" step="any" placeholder="e.g. 128" value={form.sizeGb} onChange={(e) => setForm({ ...form, sizeGb: e.target.value })} className={inputCls} />
+              </FormField>
+              {!hasVariants && <FormField label="Unit Price (Rs.)" required hint="Selling price per unit">
+                <input required type="number" step="0.01" placeholder="Unit Price" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className={inputCls} />
+              </FormField>}
+              <FormField label="Compare At Price (Rs.)" hint="Original / MRP price, shown struck through">
+                <input type="number" step="0.01" placeholder="Compare At Price" value={form.compareAtPrice} onChange={(e) => setForm({ ...form, compareAtPrice: e.target.value })} className={inputCls} />
+              </FormField>
+              <FormField label="MOQ (Minimum Order Quantity)" required hint="Smallest quantity a buyer can order">
+                <input required type="number" placeholder="MOQ (Minimum Order Quantity)" value={form.moq} onChange={(e) => setForm({ ...form, moq: e.target.value })} className={inputCls} />
+              </FormField>
+              {!hasVariants && <FormField label="Inventory Quantity" required hint="Units currently in stock">
+                <input required type="number" placeholder="Inventory Quantity" value={form.inventoryQuantity} onChange={(e) => setForm({ ...form, inventoryQuantity: e.target.value })} className={inputCls} />
+              </FormField>}
+              <FormField label="Status">
+                <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className={inputCls}>
+                  <option value="PUBLISHED">Published</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="ARCHIVED">Archived</option>
+                </select>
+              </FormField>
+              <FormField label="Description" className="sm:col-span-2 lg:col-span-3">
+                <textarea placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm h-24 resize-none focus:outline-none focus:ring-2 focus:ring-primary-500" />
+              </FormField>
+
+              {/* Tier Pricing (single products only: variants are priced individually) */}
+              {!hasVariants && <div className="sm:col-span-2 lg:col-span-3">
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-1"><Tag size={14} /> Tier Pricing (Bulk Discounts)</label>
+                  <button type="button" onClick={addTierRow} className="text-xs text-primary-600 dark:text-primary-400 hover:underline font-medium">+ Add Tier</button>
+                </div>
+                {tierRows.length > 0 && (
+                  <div className="space-y-2 mb-3">
+                    <div className="grid grid-cols-3 gap-2 text-xs font-medium text-gray-500 dark:text-gray-400">
+                      <span>Min Qty</span><span>Max Qty (optional)</span><span>Price/Unit</span>
+                    </div>
+                    {tierRows.map((row, i) => (
+                      <div key={i} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 items-center">
+                        <input type="number" placeholder="e.g. 10" value={row.minQty} onChange={(e) => updateTierRow(i, "minQty", e.target.value)} className={inputCls} />
+                        <input type="number" placeholder="e.g. 49" value={row.maxQty} onChange={(e) => updateTierRow(i, "maxQty", e.target.value)} className={inputCls} />
+                        <input type="number" step="0.01" placeholder="e.g. 950" value={row.price} onChange={(e) => updateTierRow(i, "price", e.target.value)} className={inputCls} />
+                        <button type="button" onClick={() => removeTierRow(i)} className="p-1 text-gray-400 dark:text-gray-500 hover:text-red-500 dark:hover:text-red-400"><Trash2 size={14} /></button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="text-xs text-gray-400 dark:text-gray-500">Add quantity-based pricing tiers. Buyers ordering in bulk get discounted rates.</p>
+              </div>}
+
+              {/* Images */}
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Product Images (max {maxPoolImages}){hasVariants && <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">includes every variant&apos;s images</span>}</label>
+                <div className="flex flex-wrap gap-3 mb-3">
+                  {imageItems.map((it, i) => (
+                    <div
+                      key={it.key}
+                      draggable
+                      onDragStart={() => setDragIndex(i)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => { if (dragIndex !== null) moveImage(dragIndex, i); setDragIndex(null) }}
+                      onDragEnd={() => setDragIndex(null)}
+                      className={`relative w-24 h-24 rounded-lg border overflow-hidden cursor-move ${dragIndex === i ? "opacity-40" : ""} ${i === 0 ? "border-primary-500 ring-1 ring-primary-500" : "border-gray-200 dark:border-gray-700"}`}
+                    >
+                      <img src={it.src} alt={`Image ${i + 1}`} className="w-full h-full object-cover pointer-events-none" />
+                      <span className="absolute top-0.5 left-0.5 bg-black/60 text-white text-[10px] leading-none px-1.5 py-1 rounded">{i === 0 ? "Main" : i + 1}</span>
+                      <button type="button" aria-label="Remove image" onClick={() => removeImage(i)} className="absolute top-0.5 right-0.5 bg-white dark:bg-gray-800 rounded-full p-1 text-gray-600 dark:text-gray-300 hover:text-red-500 dark:hover:text-red-400 shadow"><X size={12} /></button>
+                      <div className="absolute bottom-0 inset-x-0 flex justify-between bg-black/50 text-white">
+                        <button type="button" aria-label="Move earlier" disabled={i === 0} onClick={() => moveImage(i, i - 1)} className="px-2 py-0.5 text-xs disabled:opacity-30">◀</button>
+                        <button type="button" aria-label="Move later" disabled={i === imageItems.length - 1} onClick={() => moveImage(i, i + 1)} className="px-2 py-0.5 text-xs disabled:opacity-30">▶</button>
+                      </div>
+                    </div>
+                  ))}
+                  {imageItems.length < maxPoolImages && (
+                    <label className="w-24 h-24 rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-600 flex items-center justify-center cursor-pointer hover:border-primary-400 dark:hover:border-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition">
+                      <ImagePlus size={20} className="text-gray-400 dark:text-gray-500" />
+                      <input type="file" accept="image/*" multiple onChange={handleImageSelect} className="hidden" />
+                    </label>
+                  )}
+                </div>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Click + to add images. Drag images or use the arrows to set the order; the first image is the main one. Supports JPG, PNG, WebP.</p>
+              </div>
+            </div>
+
+            {/* ── Tab 2: Variants ── */}
+            <div className={formTab === "variants" ? "space-y-3" : "hidden"}>
               <FormField label="Does this product have variants?" hint={hasVariants ? "Price and stock are set per variant below." : "e.g. different colors, sizes or storage options"}>
                 <select value={hasVariants ? "yes" : "no"} onChange={(e) => changeHasVariants(e.target.value === "yes")} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 sm:max-w-xs">
                   <option value="no">No — Single product</option>
@@ -562,80 +661,29 @@ function AdminProductsContent() {
               )}
             </div>
 
-            {/* Tier Pricing (single products only: variants are priced individually) */}
-            {!hasVariants && <div className="sm:col-span-2 lg:col-span-3">
-              <div className="flex items-center justify-between mb-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-1"><Tag size={14} /> Tier Pricing (Bulk Discounts)</label>
-                <button type="button" onClick={addTierRow} className="text-xs text-primary-600 dark:text-primary-400 hover:underline font-medium">+ Add Tier</button>
-              </div>
-              {tierRows.length > 0 && (
-                <div className="space-y-2 mb-3">
-                  <div className="grid grid-cols-3 gap-2 text-xs font-medium text-gray-500 dark:text-gray-400">
-                    <span>Min Qty</span><span>Max Qty (optional)</span><span>Price/Unit</span>
-                  </div>
-                  {tierRows.map((row, i) => (
-                    <div key={i} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 items-center">
-                      <input type="number" placeholder="e.g. 10" value={row.minQty} onChange={(e) => updateTierRow(i, "minQty", e.target.value)} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                      <input type="number" placeholder="e.g. 49" value={row.maxQty} onChange={(e) => updateTierRow(i, "maxQty", e.target.value)} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                      <input type="number" step="0.01" placeholder="e.g. 950" value={row.price} onChange={(e) => updateTierRow(i, "price", e.target.value)} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                      <button type="button" onClick={() => removeTierRow(i)} className="p-1 text-gray-400 dark:text-gray-500 hover:text-red-500 dark:hover:text-red-400"><Trash2 size={14} /></button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <p className="text-xs text-gray-400 dark:text-gray-500">Add quantity-based pricing tiers. Buyers ordering in bulk get discounted rates.</p>
-            </div>}
-
-            {/* Role Pricing (edit only — shares data with the Role Pricing page) */}
-            {editingProduct && (
-              <div className="sm:col-span-2 lg:col-span-3">
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Role Pricing</label>
-                {hasVariants && (
-                  <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">
-                    The base price here is the lowest variant price. A role price is applied to every variant in proportion, so a variant that costs twice the base price gets twice the role price.
+            {/* ── Tab 3: Role pricing (shares data with the Role Pricing page) ── */}
+            <div className={formTab === "roles" ? "" : "hidden"}>
+              {editingProduct ? (
+                <>
+                  {hasVariants && (
+                    <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">
+                      The base price here is the lowest variant price. A role price is applied to every variant in proportion, so a variant that costs twice the base price gets twice the role price.
+                    </p>
+                  )}
+                  <p className="mb-3 text-xs text-gray-500 dark:text-gray-400">
+                    For each role, the first row sets its price and <strong>minimum order quantity</strong>: that role can&apos;t order fewer units than this. Use <strong>+</strong> to add quantity tiers above it for bulk prices.
                   </p>
-                )}
-                <RolePriceTable
-                  product={{ id: editingProduct.id, title: editingProduct.title, sku: editingProduct.sku || undefined, unitPrice: Number(editingProduct.unitPrice) }}
-                />
-              </div>
-            )}
-
-            {/* Images */}
-            <div className="sm:col-span-2 lg:col-span-3">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Product Images (max {maxPoolImages}){hasVariants && <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">includes every variant&apos;s images</span>}</label>
-              <div className="flex flex-wrap gap-3 mb-3">
-                {imageItems.map((it, i) => (
-                  <div
-                    key={it.key}
-                    draggable
-                    onDragStart={() => setDragIndex(i)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => { if (dragIndex !== null) moveImage(dragIndex, i); setDragIndex(null) }}
-                    onDragEnd={() => setDragIndex(null)}
-                    className={`relative w-24 h-24 rounded-lg border overflow-hidden cursor-move ${dragIndex === i ? "opacity-40" : ""} ${i === 0 ? "border-primary-500 ring-1 ring-primary-500" : "border-gray-200 dark:border-gray-700"}`}
-                  >
-                    <img src={it.src} alt={`Image ${i + 1}`} className="w-full h-full object-cover pointer-events-none" />
-                    <span className="absolute top-0.5 left-0.5 bg-black/60 text-white text-[10px] leading-none px-1.5 py-1 rounded">{i === 0 ? "Main" : i + 1}</span>
-                    <button type="button" aria-label="Remove image" onClick={() => removeImage(i)} className="absolute top-0.5 right-0.5 bg-white dark:bg-gray-800 rounded-full p-1 text-gray-600 dark:text-gray-300 hover:text-red-500 dark:hover:text-red-400 shadow"><X size={12} /></button>
-                    <div className="absolute bottom-0 inset-x-0 flex justify-between bg-black/50 text-white">
-                      <button type="button" aria-label="Move earlier" disabled={i === 0} onClick={() => moveImage(i, i - 1)} className="px-2 py-0.5 text-xs disabled:opacity-30">◀</button>
-                      <button type="button" aria-label="Move later" disabled={i === imageItems.length - 1} onClick={() => moveImage(i, i + 1)} className="px-2 py-0.5 text-xs disabled:opacity-30">▶</button>
-                    </div>
-                  </div>
-                ))}
-                {imageItems.length < maxPoolImages && (
-                  <label className="w-24 h-24 rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-600 flex items-center justify-center cursor-pointer hover:border-primary-400 dark:hover:border-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition">
-                    <ImagePlus size={20} className="text-gray-400 dark:text-gray-500" />
-                    <input type="file" accept="image/*" multiple onChange={handleImageSelect} className="hidden" />
-                  </label>
-                )}
-              </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Click + to add images. Drag images or use the arrows to set the order; the first image is the main one. Supports JPG, PNG, WebP.</p>
+                  <RolePriceTable
+                    product={{ id: editingProduct.id, title: editingProduct.title, sku: editingProduct.sku || undefined, unitPrice: Number(editingProduct.unitPrice) }}
+                  />
+                </>
+              ) : (
+                <p className="text-sm text-gray-500 dark:text-gray-400 py-6 text-center">Save the product first, then come back to set role pricing and each role&apos;s minimum order quantity.</p>
+              )}
             </div>
 
-            <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-3">
-              <button type="button" onClick={() => { setShowForm(false); setEditingProduct(null); setForm(emptyForm); setImageItems([]); setTierRows([]); setHasVariants(false); setVariantState(emptyVariantState) }} className="px-4 py-2 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-lg text-sm">Cancel</button>
+            <div className="flex justify-end gap-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+              <button type="button" onClick={closeForm} className="px-4 py-2 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-lg text-sm">Cancel</button>
               <button type="submit" disabled={uploading || variantsLoading} className="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 text-sm disabled:opacity-50">{uploading ? "Saving..." : editingProduct ? "Save Changes" : "Add Product"}</button>
             </div>
           </form>
