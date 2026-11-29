@@ -178,7 +178,8 @@ export class OrdersService {
     const subtotal = totalAmount;
 
     // Enforce dynamic rules before creating the order
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    // roleRel is needed: rules target a buyer's role by name (e.g. "retailer"), not the BUYER/DISTRIBUTOR enum.
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { roleRel: true } });
     const cartItemsContext: CartItemContext[] = cart.items.filter((item: any) => item.metadata?.bogo !== true).map((item) => ({
       productId: item.productId,
       categoryId: item.product?.categoryId || undefined,
@@ -381,7 +382,7 @@ export class OrdersService {
   }
 
   async createFromBulk(userId: string, items: { productId: string; quantity: number }[], data: { shippingAddress?: any; notes?: string }) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { roleRel: true } });
     if (!user) throw new NotFoundException(`User ${userId} not found`);
 
     const orderItemsData: { productId: string; quantity: number; unitPrice: number; totalPrice: number }[] = [];
@@ -814,12 +815,12 @@ export class OrdersService {
 
   /** GST rates (% of subtotal) and the default shipping charge the rules give an admin-made order for this customer / state. */
   async adminPricingRules(userId: string, state: string | undefined, items: { productId: string; quantity: number; unitPrice: number }[]) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { roleRel: true } });
     if (!user) throw new NotFoundException('Customer not found');
     const subtotal = items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
     const ruleResult = await this.rulesEnforcement.evaluate({
       userId: user.id,
-      userRole: (user as any)?.effectiveRole || user?.role || undefined,
+      userRole: (user as any)?.effectiveRole || (user as any)?.roleRel?.name || user?.role || undefined,
       cartItems: items.map((r) => ({ productId: r.productId, quantity: r.quantity, unitPrice: r.unitPrice })),
       subtotal,
       shippingRegion: state || undefined,

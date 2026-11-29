@@ -17,8 +17,9 @@ export class RulesEnforcementService {
   async enforceCartRules(context: RuleContext): Promise<RuleEvaluationResult> {
     const result = await this.rulesEngine.evaluateRules(context);
 
-    if (result.nonPurchasable.length > 0) {
-      const messages = result.nonPurchasable.map(
+    const blocked = this.inCart(result.nonPurchasable, context);
+    if (blocked.length > 0) {
+      const messages = blocked.map(
         (np) => np.message || `Product ${np.productId} is not available for purchase`,
       );
       throw new BadRequestException(messages.join('; '));
@@ -33,6 +34,15 @@ export class RulesEnforcementService {
     }
 
     return result;
+  }
+
+  /**
+   * A NON_PURCHASABLE rule lists the products it covers whether or not they are being bought, so only the ones
+   * actually in this cart/order may block it. (Otherwise one blocked product would block every purchase.)
+   */
+  private inCart<T extends { productId: string }>(list: T[], context: RuleContext): T[] {
+    const ids = new Set((context.cartItems || []).map((i) => i.productId));
+    return list.filter((x) => ids.has(x.productId));
   }
 
   /** Evaluate rules without enforcing restrictions — for admin-made orders, which may bypass storefront limits. */
@@ -59,8 +69,9 @@ export class RulesEnforcementService {
       throw new ForbiddenException(messages.join('; '));
     }
 
-    if (result.nonPurchasable.length > 0) {
-      const messages = result.nonPurchasable.map(
+    const blocked = this.inCart(result.nonPurchasable, context);
+    if (blocked.length > 0) {
+      const messages = blocked.map(
         (np) => np.message || `Product ${np.productId} is not available for purchase`,
       );
       throw new BadRequestException(messages.join('; '));
