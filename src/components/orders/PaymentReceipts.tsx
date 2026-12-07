@@ -1,13 +1,17 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { CheckCircle2, Clock, FileText, Paperclip, Plus, Trash2, Wallet, X, XCircle } from "lucide-react"
+import Link from "next/link"
+import { CheckCircle2, Clock, FileText, Link2, Paperclip, Plus, Printer, Trash2, Unlink, Wallet, X, XCircle } from "lucide-react"
 import { formatPrice } from "@/lib/utils"
+import ReceiptForm, { type Customer, type PaymentMethod, type Receipt as CustomerReceipt } from "@/components/admin/ReceiptForm"
 
 interface Receipt {
   id: string; amount: string | number; method: string; reference: string | null; receivedAt: string; note: string | null
   proofUrl: string | null; proofName: string | null; status: "PENDING_VERIFICATION" | "VERIFIED" | "REJECTED"
   submittedVia: "ADMIN" | "CUSTOMER"; rejectReason: string | null; createdAt: string
+  /** Admin only: the receipt (RCT-…) this payment is part of. */
+  customerReceipt?: { id: string; receiptNumber: string; amount: string | number; status: string } | null
 }
 interface Summary { total: number; paid: number; pendingVerification: number; balance: number; state: "UNPAID" | "PARTIALLY_PAID" | "PAID" | "OVERPAID"; hasReceipts: boolean }
 
@@ -33,11 +37,13 @@ const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000
  * Part payments for an order. Admins record payments (counted at once) and verify / reject what customers send;
  * customers report a payment with proof, which waits for verification.
  */
-export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }: {
+export default function PaymentReceipts({ orderId, mode, orderStatus, onChange, customer }: {
   orderId: string
   mode: "admin" | "customer"
   orderStatus: string
   onChange?: () => void
+  /** Admin: the order's customer, so a payment can be recorded as a receipt for them. */
+  customer?: Customer | null
 }) {
   const isAdmin = mode === "admin"
   const [summary, setSummary] = useState<Summary | null>(null)
@@ -50,6 +56,12 @@ export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }
   const fileRef = useRef<HTMLInputElement>(null)
   const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  // Admin: payments are recorded as receipts (RCT-…), which can also cover the customer's other orders.
+  const [methods, setMethods] = useState<PaymentMethod[]>([])
+  const [receiptFormOpen, setReceiptFormOpen] = useState(false)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkable, setLinkable] = useState<CustomerReceipt[] | null>(null)
+  const [link, setLink] = useState<{ id: string; amount: string }>({ id: "", amount: "" })
 
   const headers = (): Record<string, string> => {
     const t = typeof window !== "undefined" ? localStorage.getItem("token") : null
@@ -68,6 +80,57 @@ export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }
   }, [orderId])
 
   useEffect(() => { load() }, [load])
+
+  const loadMethods = useCallback(() => {
+    if (!isAdmin) return
+    fetch("/api/receipts/methods?all=true", { headers: headers() }).then((r) => r.json()).then((m) => setMethods(Array.isArray(m) ? m : [])).catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin])
+  useEffect(() => { loadMethods() }, [loadMethods])
+  const labelOf = (code: string) => methods.find((m) => m.code === code)?.label || methodLabel(code)
+
+  /** Admin: JSON calls to /api/receipts…, then reload this order's payments. */
+  const receiptCall = async (key: string, url: string, init: RequestInit) => {
+    setBusy(key)
+    setError("")
+    try {
+      const res = await fetch(url, { ...init, headers: { ...headers(), "Content-Type": "application/json", ...(init.headers || {}) } })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(Array.isArray(d.message) ? d.message.join(", ") : d.message || "Something went wrong")
+      await load()
+      onChange?.()
+      return true
+    } catch (e: any) {
+      setError(e.message)
+      return false
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // The customer's receipts that still hold money on account (not yet applied to orders).
+  const openLink = async () => {
+    if (!customer) return
+    setLinkOpen(true)
+    setLinkable(null)
+    setError("")
+    try {
+      const res = await fetch(`/api/receipts?userId=${customer.id}&status=ACTIVE&take=200`, { headers: headers(), cache: "no-store" })
+      const d = await res.json()
+      const list: CustomerReceipt[] = (d.receipts || []).filter((r: CustomerReceipt) => r.unallocated > 0.004)
+      setLinkable(list)
+      const first = list[0]
+      setLink(first ? { id: first.id, amount: String(Math.min(first.unallocated, summary?.balance || first.unallocated)) } : { id: "", amount: "" })
+    } catch {
+      setLinkable([])
+    }
+  }
+  const submitLink = async () => {
+    const amount = Number(link.amount)
+    if (!link.id) { setError("Choose a receipt"); return }
+    if (!(amount > 0)) { setError("Enter the amount to apply"); return }
+    if (await receiptCall("link", `/api/receipts/${link.id}/link`, { method: "POST", body: JSON.stringify({ orderId, amount }) })) setLinkOpen(false)
+  }
 
   const call = async (key: string, url: string, init: RequestInit) => {
     setBusy(key)
@@ -141,10 +204,67 @@ export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }
 
       {error && <p className="text-xs text-red-700 bg-red-50 dark:bg-red-900/20 dark:text-red-300 rounded-lg px-3 py-2">{error}</p>}
 
-      {!formOpen && canAdd && (
+      {!formOpen && canAdd && !isAdmin && (
         <button type="button" onClick={openForm} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700">
-          <Plus size={15} /> {isAdmin ? "Record payment" : "I've made a payment"}
+          <Plus size={15} /> I&apos;ve made a payment
         </button>
+      )}
+      {isAdmin && canAdd && customer && !linkOpen && (
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => { setError(""); setReceiptFormOpen(true) }} className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-600 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-700">
+            <Plus size={15} /> Record payment
+          </button>
+          <button type="button" onClick={openLink} className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-primary-200 dark:border-primary-800 px-3 py-2 text-sm font-semibold text-primary-700 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/20" title="Apply money from a receipt already recorded for this customer">
+            <Link2 size={15} /> Link receipt
+          </button>
+        </div>
+      )}
+      {isAdmin && canAdd && !customer && (
+        <button type="button" onClick={openForm} className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700">
+          <Plus size={15} /> Record payment
+        </button>
+      )}
+
+      {linkOpen && (
+        <div className="space-y-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 p-3">
+          <div className="flex items-center justify-between">
+            <p className="font-semibold text-gray-900 dark:text-gray-100">Link an existing receipt</p>
+            <button type="button" onClick={() => setLinkOpen(false)} className="p-1 text-gray-400 hover:text-gray-700" aria-label="Close"><X size={16} /></button>
+          </div>
+          {linkable === null ? (
+            <p className="text-xs text-gray-500">Loading receipts…</p>
+          ) : linkable.length === 0 ? (
+            <p className="text-xs text-gray-500">This customer has no receipts with money left on account. Use <b>Record payment</b> instead.</p>
+          ) : (
+            <>
+              <label className="block space-y-1"><span className="text-xs text-gray-600 dark:text-gray-400">Receipt</span>
+                <select value={link.id} onChange={(e) => { const r = linkable.find((x) => x.id === e.target.value); setLink({ id: e.target.value, amount: r ? String(Math.min(r.unallocated, summary?.balance || r.unallocated)) : "" }) }} className={inputCls}>
+                  {linkable.map((r) => (
+                    <option key={r.id} value={r.id}>{r.receiptNumber} · {new Date(r.receivedAt).toLocaleDateString("en-IN")} · {labelOf(r.method)} · {formatPrice(r.unallocated)} on account</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1"><span className="text-xs text-gray-600 dark:text-gray-400">Amount to apply to this order (₹)</span>
+                <input type="number" min={0.01} step="0.01" value={link.amount} onChange={(e) => setLink({ ...link, amount: e.target.value })} className={inputCls} />
+              </label>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setLinkOpen(false)} className="flex-1 rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 text-sm hover:bg-white dark:hover:bg-gray-800">Cancel</button>
+                <button type="button" onClick={submitLink} disabled={busy === "link"} className="flex-1 rounded-lg bg-primary-600 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-700 disabled:opacity-50">{busy === "link" ? "Linking…" : "Link to this order"}</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {receiptFormOpen && customer && (
+        <ReceiptForm
+          methods={methods}
+          onMethodsChanged={loadMethods}
+          presetCustomer={customer}
+          presetOrderId={orderId}
+          onClose={() => setReceiptFormOpen(false)}
+          onSaved={async () => { setReceiptFormOpen(false); await load(); onChange?.() }}
+        />
       )}
       {!isAdmin && !canAdd && !closed && summary.pendingVerification > 0 && summary.balance > 0 && (
         <p className="text-xs text-gray-500">Your payment is being verified. We will update this order once it is confirmed.</p>
@@ -206,7 +326,7 @@ export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }
                 <div className="min-w-0">
                   <p className={`font-bold ${r.status === "REJECTED" ? "text-gray-400 line-through" : "text-gray-900 dark:text-gray-100"}`}>{formatPrice(Number(r.amount))}</p>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    {new Date(r.receivedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })} · {methodLabel(r.method)}
+                    {new Date(r.receivedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })} · {labelOf(r.method)}
                     {r.reference ? <> · <span className="font-mono">{r.reference}</span></> : null}
                   </p>
                 </div>
@@ -220,7 +340,16 @@ export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }
                     <FileText size={12} /> View proof
                   </a>
                 )}
-                <span className="text-gray-400">{r.submittedVia === "CUSTOMER" ? (isAdmin ? "Sent by customer" : "Sent by you") : "Recorded by us"}</span>
+                {isAdmin && r.customerReceipt ? (
+                  <>
+                    <Link href={`/admin/receipts/${r.customerReceipt.id}`} className="inline-flex items-center gap-1 font-semibold text-primary-600 hover:underline" title={`Receipt total ${formatPrice(Number(r.customerReceipt.amount))}`}>
+                      <FileText size={12} /> Receipt {r.customerReceipt.receiptNumber}
+                    </Link>
+                    <Link href={`/admin/receipts/${r.customerReceipt.id}?print=1`} target="_blank" className="inline-flex items-center gap-1 text-gray-500 hover:text-primary-600"><Printer size={12} /> Print</Link>
+                  </>
+                ) : (
+                  <span className="text-gray-400">{r.submittedVia === "CUSTOMER" ? (isAdmin ? "Sent by customer" : "Sent by you") : "Recorded by us"}</span>
+                )}
                 <span className="ml-auto flex items-center gap-2">
                   {isAdmin && r.status === "PENDING_VERIFICATION" && (
                     <>
@@ -228,7 +357,17 @@ export default function PaymentReceipts({ orderId, mode, orderStatus, onChange }
                       <button type="button" disabled={!!busy} onClick={() => setRejecting({ id: r.id, reason: "" })} className="font-semibold text-red-600 hover:underline disabled:opacity-50">Reject</button>
                     </>
                   )}
-                  {(isAdmin || (r.submittedVia === "CUSTOMER" && r.status === "PENDING_VERIFICATION")) && (
+                  {isAdmin && r.customerReceipt && r.status === "VERIFIED" && (
+                    confirmDelete === r.id ? (
+                      <>
+                        <button type="button" disabled={!!busy} onClick={async () => { await receiptCall(r.id, `/api/receipts/${r.customerReceipt!.id}/allocations/${orderId}`, { method: "DELETE" }); setConfirmDelete(null) }} className="font-semibold text-red-600 hover:underline">Unlink?</button>
+                        <button type="button" onClick={() => setConfirmDelete(null)} className="text-gray-500 hover:underline">Keep</button>
+                      </>
+                    ) : (
+                      <button type="button" onClick={() => setConfirmDelete(r.id)} className="text-gray-400 hover:text-red-600" aria-label="Unlink receipt from this order" title="Unlink from this order (the money goes back on the customer's account)"><Unlink size={13} /></button>
+                    )
+                  )}
+                  {!(isAdmin && r.customerReceipt) && (isAdmin || (r.submittedVia === "CUSTOMER" && r.status === "PENDING_VERIFICATION")) && (
                     confirmDelete === r.id ? (
                       <>
                         <button type="button" disabled={!!busy} onClick={async () => { await call(r.id, `/api/orders/${orderId}/receipts/${r.id}`, { method: "DELETE" }); setConfirmDelete(null) }} className="font-semibold text-red-600 hover:underline">{isAdmin ? "Delete" : "Withdraw"}?</button>

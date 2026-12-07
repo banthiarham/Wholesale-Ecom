@@ -1,0 +1,1 @@
+ALTER TABLE "PackageGroupProduct" ADD COLUMN IF NOT EXISTS "variantIds" TEXT[] DEFAULT ARRAY[]::TEXT[];

@@ -277,7 +277,7 @@ export default function AdminDeliveryTrackingPage() {
               const cfg = ds ? DELIVERY_STATUS_CONFIG[ds] : null
               return (
                 <tr key={s.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                  <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">{s.orderNumber?.slice(0, 8)}</td>
+                  <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">{s.orderNumber?.slice(0, 8).toUpperCase()}</td>
                   <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">{s.user ? `${s.user.firstName} ${s.user.lastName}` : "-"}</td>
                   <td className="px-4 py-3">
                     {s.deliveryPartner ? (
@@ -341,7 +341,7 @@ export default function AdminDeliveryTrackingPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <p className="text-xs text-gray-400 dark:text-gray-500">Order #</p>
-                  <p className="text-sm font-medium">{detailOrder.orderNumber?.slice(0, 8)}</p>
+                  <p className="text-sm font-medium">{detailOrder.orderNumber?.slice(0, 8).toUpperCase()}</p>
                 </div>
                 <div>
                   <p className="text-xs text-gray-400 dark:text-gray-500">Partner</p>

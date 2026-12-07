@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateSeasonalDiscountDto } from './dto/create-seasonal-discount.dto';
+import { assertDiscountValue, assertDateRange, assertNonNegative, assertWholeNumber, assertPrice } from './validation';
 
 @Injectable()
 export class SeasonalDiscountsService {
@@ -29,6 +30,9 @@ export class SeasonalDiscountsService {
   }
 
   async create(dto: CreateSeasonalDiscountDto) {
+    assertDiscountValue(dto.type, dto.value, 'Discount value');
+    assertDateRange(dto.startDate, dto.endDate);
+    assertWholeNumber('Minimum quantity', dto.minQty, 1);
     return this.prisma.seasonalDiscount.create({
       data: {
         name: dto.name,
@@ -44,6 +48,9 @@ export class SeasonalDiscountsService {
   }
 
   async update(id: string, dto: Partial<CreateSeasonalDiscountDto>) {
+    assertDiscountValue(dto.type, dto.value, 'Discount value');
+    assertDateRange(dto.startDate, dto.endDate);
+    assertWholeNumber('Minimum quantity', dto.minQty, 1);
     return this.prisma.seasonalDiscount.update({
       where: { id },
       data: {

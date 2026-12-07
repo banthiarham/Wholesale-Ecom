@@ -47,6 +47,7 @@ export class InventoryService {
   }
 
   async adjustStock(productId: string, adjustment: number, reason: string, notes?: string, createdBy?: string) {
+    if (!adjustment) throw new BadRequestException('Adjustment cannot be 0');
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Product not found');
 

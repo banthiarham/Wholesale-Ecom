@@ -346,7 +346,7 @@ export default function AdminPaymentsPage() {
             <tbody className="divide-y divide-gray-50 dark:divide-gray-800">
               {paginated.map((p) => (
                 <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
-                  <td className="px-4 py-3 font-medium text-gray-900 dark:text-gray-100">#{p.order?.orderNumber?.slice(0, 8)}</td>
+                  <td className="px-4 py-3 font-medium text-gray-900 dark:text-gray-100">#{p.order?.orderNumber?.slice(0, 8).toUpperCase()}</td>
                   <td className="px-4 py-3 text-gray-600 dark:text-gray-400">
                     {p.order?.user ? (
                       <>
@@ -420,7 +420,7 @@ export default function AdminPaymentsPage() {
             </div>
             <div className="space-y-3">
               <div className="bg-gray-50 dark:bg-gray-800/50 rounded-lg p-3 text-sm space-y-1">
-                <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Order:</span><span className="font-medium">#{selected.order?.orderNumber?.slice(0, 8)}</span></div>
+                <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Order:</span><span className="font-medium">#{selected.order?.orderNumber?.slice(0, 8).toUpperCase()}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Customer:</span><span>{selected.order?.user ? `${selected.order.user.firstName} ${selected.order.user.lastName}` : "—"}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Email:</span><span className="text-xs">{selected.order?.user?.email || "—"}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Amount:</span><span className="font-medium">{formatPrice(Number(selected.amount))}</span></div>

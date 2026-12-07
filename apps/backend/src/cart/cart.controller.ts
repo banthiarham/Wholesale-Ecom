@@ -128,6 +128,7 @@ export class CartController {
   async updateItem(@Body() dto: UpdateCartItemDto, @Req() req: any) {
     const userId = this.resolveUserId(req);
     const userRole = this.resolveUserRole(req);
+    await this.cartService.assertItemAccess(dto.itemId, userId, this.getSessionId(req) || undefined);
     const cart = await this.cartService.updateItem(dto.itemId, dto.quantity, undefined, userRole);
     const totals = await this.cartService.calculateTotals(cart, undefined, userId, userRole);
     return { cart, totals };
@@ -158,6 +159,7 @@ export class CartController {
   async removeItem(@Body() dto: RemoveCartItemDto, @Req() req: any) {
     const userId = this.resolveUserId(req);
     const userRole = this.resolveUserRole(req);
+    await this.cartService.assertItemAccess(dto.itemId, userId, this.getSessionId(req) || undefined);
     const cart = await this.cartService.removeItem(dto.itemId);
     const totals = await this.cartService.calculateTotals(cart, undefined, userId, userRole);
     return { cart, totals };

@@ -105,6 +105,9 @@ function StepBadge({ n }: { n: number }) {
   )
 }
 
+/** A line that belongs to a configured package: priced by the package, so product offers don't apply to it. */
+const isPackageLine = (item: any) => !!(item?.packageGroupId || item?.metadata?.packageId)
+
 export default function CheckoutPage() {
   const router = useRouter()
   const { user } = useAuth()
@@ -429,6 +432,8 @@ export default function CheckoutPage() {
           shippingAddress: address,
           billingAddress: billingSameAsShipping ? undefined : billingAddress,
           couponCode: couponCode || undefined,
+          // Loyalty wallet credit the shopper chose to spend: the server re-checks it against their balance.
+          loyaltyCredit: walletDeduction > 0 ? Math.round(walletDeduction * 100) / 100 : undefined,
           bankOfferId: selectedBankOfferEntry?.eligible ? selectedBankOfferId : undefined,
           // Same value the payment-method discount rules were shown for, so the server applies the same discount.
           paymentMethod: paymentMethod === "COD" || paymentMethod === "BANK_TRANSFER" || paymentMethod === "UPI" ? paymentMethod : selectedProvider || undefined,
@@ -554,14 +559,14 @@ export default function CheckoutPage() {
 
   // Rule-based calculations
   const totals = cart?.totals ?? { subtotal: 0, itemCount: 0, tax: 0, shipping: 0, total: 0 }
-  const ruleProductSavings = (cart?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true).reduce((sum, item) => {
+  const ruleProductSavings = (cart?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true && !isPackageLine(item)).reduce((sum, item) => {
     const disc = ruleProductDiscountMap.get(item.product.id)
     if (!disc) return sum
     return sum + disc.discountAmount * item.quantity
   }, 0)
   const ruleCartSavings = cartDiscount?.discountAmount ?? 0
   const paymentSavings = paymentMethodDiscount?.discountAmount ?? 0
-  const qtyDiscountSavings = (cart?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true).reduce((sum, item) => {
+  const qtyDiscountSavings = (cart?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true && !isPackageLine(item)).reduce((sum, item) => {
     const qd = qtyDiscountMap.get(item.product.id)
     if (!qd) return sum
     const applicableTier = [...qd.tiers].sort((a, b) => b.minQty - a.minQty).find(t => item.quantity >= t.minQty)
@@ -570,7 +575,7 @@ export default function CheckoutPage() {
     return sum + applicableTier.discountValue * item.quantity
   }, 0)
   const extraChargesTotal = extraCharges.reduce((sum, ec) => sum + ec.chargeAmount, 0)
-  const ruleTaxTotal = taxes.reduce((sum, tax) => sum + (totals.subtotal * tax.taxRate) / 100, 0)
+  const ruleTaxTotal = taxes.reduce((sum, tax) => sum + (((tax as any).base ?? totals.subtotal) * tax.taxRate) / 100, 0)
   // Falls back to the backend's rule-engine-computed totals.tax when the client-side rules
   // hook has no taxes yet, matching the Tax row's own fallback below — keeps this total in
   // sync with the cart page's total instead of silently dropping tax.
@@ -608,8 +613,9 @@ export default function CheckoutPage() {
   const totalCartQty = cart?.cart.items.reduce((sum, i) => sum + i.quantity, 0) ?? 0
   const isPaymentAllowed = (method: string): boolean => {
     if (availablePaymentMethods.length === 0) return true
+    // A "Required Qty for Payment Method" rule only limits its own method; methods without a rule stay available.
     const rule = availablePaymentMethods.find(r => r.method === method)
-    if (!rule) return false
+    if (!rule) return true
     if (rule.minQty === null) return true
     return totalCartQty >= rule.minQty
   }

@@ -141,8 +141,8 @@ export default function CartSummary({
           )}
           {packageSavings > 0 && (
             <div className="flex justify-between">
-              <span className="text-gray-500 flex items-center gap-1.5"><Layers size={14} className="text-primary-500" /> Package Savings</span>
-              <span className="font-medium text-green-600">-{formatPrice(packageSavings)}</span>
+              <span className="text-gray-500 flex items-center gap-1.5"><Layers size={14} className="text-primary-500" /> Package savings <span className="text-xs text-gray-400">(included above)</span></span>
+              <span className="font-medium text-green-600">{formatPrice(packageSavings)}</span>
             </div>
           )}
           {extraCharges.length > 0 && extraCharges.map((ec, i) => (

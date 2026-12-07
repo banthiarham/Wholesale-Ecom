@@ -109,7 +109,7 @@ export default function ReturnsPage() {
                 <div className="flex items-start justify-between gap-4 mb-4">
                   <div>
                     <p className="text-sm text-gray-500">
-                      {ret.type === "REPLACEMENT" ? "Replacement" : "Return"} for Order #{ret.order.orderNumber.slice(0, 8)}
+                      {ret.type === "REPLACEMENT" ? "Replacement" : "Return"} for Order #{ret.order.orderNumber.slice(0, 8).toUpperCase()}
                     </p>
                     <p className="text-xs text-gray-400">{new Date(ret.createdAt).toLocaleDateString()}</p>
                   </div>

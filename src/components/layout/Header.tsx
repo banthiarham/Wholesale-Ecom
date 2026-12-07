@@ -134,7 +134,8 @@ export default function Header() {
     let currentPath = ""
     for (let i = 0; i < segments.length; i++) {
       currentPath += `/${segments[i]}`
-      const label = labelMap[segments[i]] || segments[i].replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+      const isId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segments[i])
+      const label = isId ? `#${segments[i].slice(0, 8).toUpperCase()}` : labelMap[segments[i]] || segments[i].replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
       items.push({ href: currentPath, label, icon: null as any })
     }
     return items

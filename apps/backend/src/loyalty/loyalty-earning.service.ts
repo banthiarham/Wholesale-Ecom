@@ -58,16 +58,24 @@ export class LoyaltyEarningService {
     const relevantTypes = LOYALTY_RULE_TYPES[eventType];
     if (!relevantTypes || relevantTypes.length === 0) return [];
 
+    // Rules target roles by name (e.g. "wholesaler"); callers may pass nothing or the BUYER enum,
+    // so always use the user's own role name.
+    const who = await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, roleRel: { select: { name: true } } } });
+    context = { ...context, userRole: who?.roleRel?.name || who?.role || context.userRole };
+
     const now = new Date();
+    // The end date is a calendar date: a rule still applies through the whole of that day (same as the rules engine).
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
     const rules = await this.prisma.dynamicRule.findMany({
       where: {
         isActive: true,
         type: { in: relevantTypes },
         OR: [
           { startDate: null, endDate: null },
-          { startDate: { lte: now }, endDate: { gte: now } },
+          { startDate: { lte: now }, endDate: { gte: startOfToday } },
           { startDate: { lte: now }, endDate: null },
-          { startDate: null, endDate: { gte: now } },
+          { startDate: null, endDate: { gte: startOfToday } },
         ],
       },
       orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
@@ -85,7 +93,8 @@ export class LoyaltyEarningService {
             ruleId: rule.id,
             ruleName: rule.name,
             points,
-            description: rule.description || `Earned from rule: ${rule.name}`,
+            // The order tag lets a later refund find (and take back) exactly the points this order earned.
+            description: `${rule.description || `Earned from rule: ${rule.name}`}${context.orderId ? ` [order ${context.orderId}]` : ''}`,
             type: rule.type,
           });
         }
@@ -106,6 +115,52 @@ export class LoyaltyEarningService {
     }
 
     return results;
+  }
+
+  /** Gives back wallet credit a cancelled order had used (once per order). */
+  async restoreOrderCredit(userId: string, orderId: string): Promise<number> {
+    const tag = `[order ${orderId}]`;
+    const account = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
+    if (!account) return 0;
+    const rows = await this.prisma.loyaltyTransaction.findMany({
+      where: { accountId: account.id, description: { contains: tag }, type: { in: ['CREDIT_USED', 'CREDIT_RESTORED'] } },
+    });
+    if (rows.some((r) => r.type === 'CREDIT_RESTORED')) return 0;
+    const used = rows.filter((r) => r.type === 'CREDIT_USED').reduce((s, r) => s + Number(r.amount ?? 0), 0);
+    if (used <= 0) return 0;
+    await this.prisma.$transaction([
+      this.prisma.loyaltyTransaction.create({ data: { accountId: account.id, type: 'CREDIT_RESTORED', points: 0, amount: used, description: `Wallet credit returned: order cancelled ${tag}` } }),
+      this.prisma.loyaltyAccount.update({ where: { id: account.id }, data: { walletBalance: { increment: used } } }),
+    ]);
+    return used;
+  }
+
+  /**
+   * Takes back the points an order earned (used when a delivered order is refunded). Safe to call twice:
+   * an order is only reversed once. Balances never go below 0.
+   */
+  async reverseOrderPoints(userId: string, orderId: string): Promise<number> {
+    const tag = `[order ${orderId}]`;
+    const account = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
+    if (!account) return 0;
+    const rows = await this.prisma.loyaltyTransaction.findMany({
+      where: { accountId: account.id, description: { contains: tag }, type: { in: ['AUTO_EARN', 'REVERSAL'] } },
+    });
+    if (rows.some((r) => r.type === 'REVERSAL')) return 0;
+    const earned = rows.filter((r) => r.type === 'AUTO_EARN').reduce((s, r) => s + r.points, 0);
+    if (earned <= 0) return 0;
+    const points = Math.max(0, account.points - earned);
+    const lifetimePoints = Math.max(0, account.lifetimePoints - earned);
+    await this.prisma.$transaction([
+      this.prisma.loyaltyTransaction.create({
+        data: { accountId: account.id, type: 'REVERSAL', points: -earned, description: `Points reversed: order refunded ${tag}` },
+      }),
+      this.prisma.loyaltyAccount.update({
+        where: { id: account.id },
+        data: { points, lifetimePoints, tier: this.calculateTier(lifetimePoints) },
+      }),
+    ]);
+    return earned;
   }
 
   /**
@@ -153,8 +208,10 @@ export class LoyaltyEarningService {
     }
 
     // Check role condition
-    if (conditions.roleIds?.length > 0 && context.userRole) {
-      if (!conditions.roleIds.includes(context.userRole)) return 0;
+    // A role-targeted rule only rewards buyers who have one of those roles.
+    if (conditions.roleIds?.length > 0) {
+      const role = (context.userRole || '').toLowerCase();
+      if (!role || !conditions.roleIds.some((r: string) => String(r).toLowerCase() === role)) return 0;
     }
 
     const pointsPerUnit = actions.pointsPerUnit || 0;
@@ -208,8 +265,10 @@ export class LoyaltyEarningService {
     if (!context.isFirstOrder) return 0;
 
     // Check role condition
-    if (conditions.roleIds?.length > 0 && context.userRole) {
-      if (!conditions.roleIds.includes(context.userRole)) return 0;
+    // A role-targeted rule only rewards buyers who have one of those roles.
+    if (conditions.roleIds?.length > 0) {
+      const role = (context.userRole || '').toLowerCase();
+      if (!role || !conditions.roleIds.some((r: string) => String(r).toLowerCase() === role)) return 0;
     }
 
     // Idempotency: check if already awarded this rule to this user
@@ -234,8 +293,10 @@ export class LoyaltyEarningService {
     context: LoyaltyEventContext,
   ): Promise<number> {
     // Check role condition
-    if (conditions.roleIds?.length > 0 && context.userRole) {
-      if (!conditions.roleIds.includes(context.userRole)) return 0;
+    // A role-targeted rule only rewards buyers who have one of those roles.
+    if (conditions.roleIds?.length > 0) {
+      const role = (context.userRole || '').toLowerCase();
+      if (!role || !conditions.roleIds.some((r: string) => String(r).toLowerCase() === role)) return 0;
     }
 
     // Check minRating condition
@@ -297,13 +358,18 @@ export class LoyaltyEarningService {
 
     // Find active LOYALTY_REFERRAL_BONUS rules
     const now = new Date();
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
     const rules = await this.prisma.dynamicRule.findMany({
       where: {
         isActive: true,
         type: 'LOYALTY_REFERRAL_BONUS' as DynamicRuleType,
+        // Same date window as every other rule: a rule with only a start or only an end date counts too.
         OR: [
           { startDate: null, endDate: null },
-          { startDate: { lte: now }, endDate: { gte: now } },
+          { startDate: { lte: now }, endDate: { gte: startOfToday } },
+          { startDate: { lte: now }, endDate: null },
+          { startDate: null, endDate: { gte: startOfToday } },
         ],
       },
       orderBy: [{ priority: 'asc' }],

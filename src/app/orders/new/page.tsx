@@ -175,7 +175,7 @@ export default function CreateOrderPage() {
       jobs.map(async (i) => {
         const qs = new URLSearchParams({ productId: i.productId, quantity: String(qtyByProduct.get(i.productId) || i.quantity) })
         if (i.metadata?.offerChoice) qs.set("choice", i.metadata.offerChoice)
-        const d = await api<{ offers: Offer[]; appliedId: string | null }>(`/api/rules/product-offers?${qs}`).catch(() => ({ offers: [], appliedId: null }))
+        const d = await api<{ offers: Offer[]; appliedId: string | null }>(`/api/rules/product-offers?${qs}`, { headers: headers() }).catch(() => ({ offers: [], appliedId: null }))
         return [i.productId, d] as const
       }),
     ).then((pairs) => { if (alive) setOffers(Object.fromEntries(pairs)) })

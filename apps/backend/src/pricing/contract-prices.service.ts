@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateContractPriceDto } from './dto/create-contract-price.dto';
+import { assertDiscountValue, assertDateRange, assertNonNegative, assertWholeNumber, assertPrice } from './validation';
 
 /** "Valid until" is a calendar date: keep the contract usable through the end of that day. */
 function endOfDay(value: string): Date {
@@ -40,6 +41,8 @@ export class ContractPricesService {
   }
 
   async create(dto: CreateContractPriceDto) {
+    assertPrice('Contract price', dto.price, { allowZero: false });
+    assertWholeNumber('Minimum quantity', dto.minQty, 1);
     // One contract per buyer and product: saving again replaces (and re-activates) it instead of failing.
     const data = {
       price: dto.price,
@@ -59,6 +62,8 @@ export class ContractPricesService {
   }
 
   async update(id: string, dto: Partial<CreateContractPriceDto>) {
+    assertPrice('Contract price', dto.price, { allowZero: false });
+    assertWholeNumber('Minimum quantity', dto.minQty, 1);
     const data: any = { ...dto };
     // undefined = leave as is, null/'' = no expiry, date = valid through the end of that day
     if (dto.validUntil === null || dto.validUntil === '') data.validUntil = null;

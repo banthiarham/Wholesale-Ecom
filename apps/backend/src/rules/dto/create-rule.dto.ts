@@ -1,10 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsEnum, IsOptional, IsBoolean, IsInt, IsObject, Min } from 'class-validator';
+import { IsString, IsEnum, IsOptional, IsBoolean, IsInt, IsObject, Min, IsNotEmpty, MaxLength } from 'class-validator';
 import { DynamicRuleType } from '@prisma/client';
 
 export class CreateRuleDto {
   @ApiProperty({ example: 'Summer Sale 20% Off' })
   @IsString()
+  @IsNotEmpty({ message: 'Rule name is required' })
+  @MaxLength(150)
   name: string;
 
   @ApiProperty({ enum: DynamicRuleType })

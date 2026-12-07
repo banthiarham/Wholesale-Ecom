@@ -134,6 +134,18 @@ export class CustomerReceiptsController {
     return this.receipts.update(id, admin.id, toInput(body, file));
   }
 
+  @Post(':id/link')
+  @ApiOperation({ summary: 'Apply part of an existing receipt to an order (Admin)' })
+  link(@Param('id') id: string, @CurrentUser() admin: any, @Body('orderId') orderId: string, @Body('amount') amount: number) {
+    return this.receipts.link(id, admin.id, orderId, Number(amount));
+  }
+
+  @Delete(':id/allocations/:orderId')
+  @ApiOperation({ summary: 'Take a receipt off an order; the money goes back on account (Admin)' })
+  unlink(@Param('id') id: string, @Param('orderId') orderId: string, @CurrentUser() admin: any) {
+    return this.receipts.unlink(id, admin.id, orderId);
+  }
+
   @Post(':id/reverse')
   @ApiOperation({ summary: 'Reverse a receipt: it stays on record but no longer counts (Admin)' })
   reverse(@Param('id') id: string, @CurrentUser() admin: any, @Body('reason') reason: string) {

@@ -41,6 +41,21 @@ export class CartService {
     private settingsService: SettingsService,
   ) {}
 
+  /**
+   * Throws unless the cart item is in the caller's own cart (their user cart, or the guest
+   * session cart they hold the id of). The same message is used for "missing" and "not yours"
+   * so item ids can't be probed.
+   */
+  async assertItemAccess(itemId: string, userId?: string, sessionId?: string) {
+    const item = await this.prisma.cartItem.findUnique({
+      where: { id: itemId },
+      select: { cart: { select: { userId: true, sessionId: true } } },
+    });
+    if (!item) throw new BadRequestException('Cart item not found');
+    const owns = (!!userId && item.cart.userId === userId) || (!!sessionId && item.cart.sessionId === sessionId);
+    if (!owns) throw new BadRequestException('Cart item not found');
+  }
+
   async getOrCreateCart(userId?: string, sessionId?: string) {
     let cart = null;
 
@@ -279,6 +294,7 @@ export class CartService {
         quantity: ci.quantity,
         unitPrice: Number(ci.unitPrice),
         offerChoice: (ci.metadata as any)?.offerChoice || undefined,
+        isPackage: !!((ci as any).packageGroupId || (ci.metadata as any)?.packageId),
       }));
     const subtotal = ctx.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
     await this.applyBogoFreeItems(userId, userRole, ctx, subtotal, cartId);
@@ -399,7 +415,11 @@ export class CartService {
     if (!packageGroupId) {
       // A role's own minimum order quantity (Role Pricing) replaces the product's MOQ for that role's users.
       const moq = (await this.pricingService.getRoleMoq(productId, userId)) ?? product.moq;
-      if (quantity < moq) throw new BadRequestException(`Minimum order quantity is ${moq}`);
+      // Units already in the cart count: with 49 in the cart a shopper may top up by 1.
+      const already = cart.items
+        .filter((i: any) => i.productId === productId && (i.variantId || null) === (variant?.id || null) && !i.packageGroupId && (i.metadata as any)?.bogo !== true)
+        .reduce((s: number, i: any) => s + i.quantity, 0);
+      if (quantity + already < moq) throw new BadRequestException(`Minimum order quantity is ${moq}`);
     }
     const stockOf = () =>
       variant ? variant.inventoryQuantity - variant.reservedQuantity : product.inventoryQuantity - product.reservedQuantity;
@@ -422,6 +442,7 @@ export class CartService {
       categoryId: (item as any).product?.categoryId || undefined,
       quantity: existingItem && item.id === existingItem.id ? existingItem.quantity + quantity : item.quantity,
       unitPrice: Number(item.unitPrice),
+      isPackage: !!((item as any).packageGroupId || (item.metadata as any)?.packageId),
       offerChoice: (item.metadata as any)?.offerChoice || undefined,
     }));
 
@@ -433,6 +454,7 @@ export class CartService {
         quantity,
         unitPrice: Number(variant ? variant.price : product.unitPrice),
         offerChoice,
+        isPackage: !!packageGroupId,
       });
     }
 
@@ -474,8 +496,8 @@ export class CartService {
         where: { id: existingItem.id },
         data: {
           quantity: newQuantity,
-          unitPrice: newPricing.finalPrice,
-          metadata: { pricing: newPricing, ...(offerChoice || (existingItem.metadata as any)?.offerChoice ? { offerChoice: offerChoice || (existingItem.metadata as any)?.offerChoice } : {}) },
+          unitPrice: packageGroupId && typeof packageMetadata?.packageUnitPrice === 'number' ? packageMetadata.packageUnitPrice : newPricing.finalPrice,
+          metadata: packageGroupId && packageMetadata ? packageMetadata : { pricing: newPricing, ...(offerChoice || (existingItem.metadata as any)?.offerChoice ? { offerChoice: offerChoice || (existingItem.metadata as any)?.offerChoice } : {}) },
         },
       });
     } else {
@@ -484,7 +506,7 @@ export class CartService {
           cartId: cart.id,
           productId,
           quantity,
-          unitPrice: pricing.finalPrice,
+          unitPrice: packageGroupId && typeof packageMetadata?.packageUnitPrice === 'number' ? packageMetadata.packageUnitPrice : pricing.finalPrice,
           metadata: packageMetadata || { pricing, ...(offerChoice ? { offerChoice } : {}) },
           packageGroupId: packageGroupId || null,
           variantId: variant?.id || null,
@@ -540,6 +562,7 @@ export class CartService {
           productId: ci.productId,
           categoryId: (ci as any).product?.categoryId || undefined,
           quantity: ci.id === itemId ? quantity : ci.quantity,
+          isPackage: !!((ci as any).packageGroupId || (ci.metadata as any)?.packageId),
           unitPrice: Number(ci.unitPrice),
           offerChoice: (ci.metadata as any)?.offerChoice || undefined,
         }));
@@ -559,6 +582,13 @@ export class CartService {
         // free items that no longer qualify, otherwise they would stay in the cart.
         await this.cleanupStaleBogoItems(cartUserId, userRole, cartItemsContext, subtotal, cart.id);
       }
+    }
+
+    // Package lines keep their package price and details; only the quantity changes.
+    const meta = (item.metadata || {}) as Record<string, any>;
+    if (item.packageGroupId || meta.packageId) {
+      await this.prisma.cartItem.update({ where: { id: itemId }, data: { quantity } });
+      return this.getOrCreateCart(item.cart.userId || undefined, item.cart.sessionId || undefined);
     }
 
     const pricing = await this.pricingService.calculateEffectivePrice(
@@ -605,6 +635,7 @@ export class CartService {
     const ctx: CartItemContext[] = fresh.filter(((x: any) => (x.metadata as any)?.bogo !== true)).map((ci: any) => ({
       productId: ci.productId,
       categoryId: ci.product?.categoryId || undefined,
+      isPackage: !!((ci as any).packageGroupId || (ci.metadata as any)?.packageId),
       quantity: ci.quantity,
       unitPrice: Number(ci.unitPrice),
       offerChoice: (ci.metadata as any)?.offerChoice || undefined,
@@ -646,6 +677,7 @@ export class CartService {
         .filter(((x: any) => (x.metadata as any)?.bogo !== true)) // free goods never count towards an offer's buy quantity
         .map((ci) => ({
           productId: ci.productId,
+          isPackage: !!((ci as any).packageGroupId || (ci.metadata as any)?.packageId),
           categoryId: (ci as any).product?.categoryId || undefined,
           quantity: ci.quantity,
           unitPrice: Number(ci.unitPrice),
@@ -754,6 +786,7 @@ export class CartService {
     );
 
     const cartItems: CartItemContext[] = cart.items.filter(((x: any) => (x.metadata as any)?.bogo !== true)).map((item: any) => ({
+      isPackage: !!(item.packageGroupId || (item.metadata as any)?.packageId),
       productId: item.productId,
       categoryId: item.product?.categoryId || undefined,
       quantity: item.quantity,
@@ -775,9 +808,9 @@ export class CartService {
     // Split into CGST/SGST/IGST per matched rule (see RulesEngineService.evaluateTaxRule) —
     // cgst+sgst+igst always equals the same total the old flat `taxRate`-based sum produced,
     // GST is never charged twice.
-    const cgstAmount = ruleResult.taxes.reduce((sum, t) => sum + (subtotal * t.cgstRate) / 100, 0);
-    const sgstAmount = ruleResult.taxes.reduce((sum, t) => sum + (subtotal * t.sgstRate) / 100, 0);
-    const igstAmount = ruleResult.taxes.reduce((sum, t) => sum + (subtotal * t.igstRate) / 100, 0);
+    const cgstAmount = ruleResult.taxes.reduce((sum, t) => sum + ((t.base ?? subtotal) * t.cgstRate) / 100, 0);
+    const sgstAmount = ruleResult.taxes.reduce((sum, t) => sum + ((t.base ?? subtotal) * t.sgstRate) / 100, 0);
+    const igstAmount = ruleResult.taxes.reduce((sum, t) => sum + ((t.base ?? subtotal) * t.igstRate) / 100, 0);
     const tax = cgstAmount + sgstAmount + igstAmount;
     const shipping = ruleResult.shipping?.cost ?? 0;
 
@@ -824,6 +857,7 @@ export class CartService {
       quantity: item.quantity,
       unitPrice: Number(item.unitPrice),
       offerChoice: (item.metadata as any)?.offerChoice || undefined,
+      isPackage: !!(item.packageGroupId || (item.metadata as any)?.packageId),
     }));
     const subtotal = cart.items.reduce((sum: number, item: any) => sum + Number(item.unitPrice) * item.quantity, 0);
     const settings = await this.settingsService.findAll();
@@ -838,7 +872,7 @@ export class CartService {
     });
     const adj = computeRuleAdjustments(lines, ruleResult);
 
-    const pct = (key: 'cgstRate' | 'sgstRate' | 'igstRate') => ruleResult.taxes.reduce((sum, t) => sum + (subtotal * t[key]) / 100, 0);
+    const pct = (key: 'cgstRate' | 'sgstRate' | 'igstRate') => ruleResult.taxes.reduce((sum, t) => sum + ((t.base ?? subtotal) * t[key]) / 100, 0);
     const cgstAmount = pct('cgstRate');
     const sgstAmount = pct('sgstRate');
     const igstAmount = pct('igstRate');

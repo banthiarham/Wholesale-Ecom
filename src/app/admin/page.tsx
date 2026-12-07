@@ -127,7 +127,7 @@ export default function AdminDashboardPage() {
     ])
       .then(([users, products, orders, analytics, ordersStatus, activity, rfqsData, inventoryData, paymentOffersData]) => {
         const inventoryItems = Array.isArray(inventoryData) ? inventoryData : inventoryData.items ?? inventoryData.inventory ?? []
-        const lowStockCount = inventoryItems.filter((item: any) => (item.stock ?? item.quantity ?? 0) <= 10).length
+        const lowStockCount = inventoryItems.filter((item: any) => ((item.inventoryQuantity ?? item.stock ?? item.quantity ?? 0) - (item.reservedQuantity ?? 0)) <= 10).length
 
         setStats({
           totalUsers: users.users?.length ?? 0,
@@ -244,7 +244,7 @@ export default function AdminDashboardPage() {
                 <div key={order.id} className="px-6 py-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
                   <div className="flex items-center justify-between mb-1.5">
                     <div className="flex items-center gap-3">
-                      <span className="text-sm font-medium text-gray-900 dark:text-gray-100">#{order.orderNumber?.slice(0, 8) || order.id.slice(0, 8)}</span>
+                      <span className="text-sm font-medium text-gray-900 dark:text-gray-100">#{(order.orderNumber?.slice(0, 8) || order.id.slice(0, 8)).toUpperCase()}</span>
                       <AdminStatusBadge status={order.status} {...orderStatusBadgeProps(order.status)} />
                     </div>
                     <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">{formatPrice(order.totalAmount)}</span>

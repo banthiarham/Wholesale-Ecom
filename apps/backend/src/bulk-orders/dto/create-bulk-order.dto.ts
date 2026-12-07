@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsEmail, IsOptional, IsUUID, IsDateString } from 'class-validator';
+import { IsString, IsNotEmpty, IsEmail, IsOptional, IsUUID, IsDateString, Matches } from 'class-validator';
 
 export class CreateBulkOrderDto {
   @IsString()
@@ -11,6 +11,7 @@ export class CreateBulkOrderDto {
 
   @IsString()
   @IsNotEmpty()
+  @Matches(/^\+?[0-9][0-9\s-]{6,16}$/, { message: 'Enter a valid mobile number' })
   mobileNumber: string;
 
   @IsEmail()

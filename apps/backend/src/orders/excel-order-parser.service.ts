@@ -4,6 +4,7 @@ import { InventoryService } from '../inventory/inventory.service';
 import { PricingService } from '../pricing/pricing.service';
 import { RulesEnforcementService } from '../rules/rules-enforcement.service';
 import { CartItemContext } from '../rules/rules-engine.service';
+import { readUploadedWorkbook } from '../common/bulk-csv';
 
 @Injectable()
 export class ExcelOrderParserService {
@@ -16,7 +17,7 @@ export class ExcelOrderParserService {
 
   async parseAndCreateOrder(userId: string, buffer: Buffer, shippingAddress: any, notes?: string) {
     const XLSX = await import('xlsx');
-    const workbook = XLSX.read(buffer, { type: 'buffer' });
+    const workbook = readUploadedWorkbook(XLSX, buffer);
     const sheetName = workbook.SheetNames[0];
     const sheet = workbook.Sheets[sheetName];
     const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });

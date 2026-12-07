@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from './email.service';
 import { NotificationType } from '@prisma/client';
@@ -46,7 +46,7 @@ export class NotificationsService {
 
   async markAsRead(userId: string, notificationId: string) {
     const notification = await this.prisma.notification.findUnique({ where: { id: notificationId } });
-    if (!notification || notification.userId !== userId) return { message: 'Notification not found' };
+    if (!notification || notification.userId !== userId) throw new NotFoundException('Notification not found');
     return this.prisma.notification.update({
       where: { id: notificationId },
       data: { isRead: true },
@@ -63,7 +63,7 @@ export class NotificationsService {
 
   async deleteNotification(userId: string, notificationId: string) {
     const notification = await this.prisma.notification.findUnique({ where: { id: notificationId } });
-    if (!notification || notification.userId !== userId) return { message: 'Notification not found' };
+    if (!notification || notification.userId !== userId) throw new NotFoundException('Notification not found');
     await this.prisma.notification.delete({ where: { id: notificationId } });
     return { message: 'Notification deleted' };
   }

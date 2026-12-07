@@ -17,9 +17,11 @@ export class PaymentsController {
   constructor(private paymentsService: PaymentsService) {}
 
   @Post()
-  @UseGuards(JwtAuthGuard)
+  // Admin only: a payment row decides how an order is paid; buyers get theirs through checkout.
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create a payment record for an order' })
+  @ApiOperation({ summary: 'Create a payment record for an order (Admin)' })
   @ApiResponse({ status: 201, description: 'Payment record created' })
   @ApiBody({ type: CreatePaymentDto })
   async create(@Body() dto: CreatePaymentDto) {

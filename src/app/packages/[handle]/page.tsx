@@ -6,27 +6,16 @@ import Link from "next/link"
 import { ChevronRight, Package, Layers } from "lucide-react"
 import { formatPrice } from "@/lib/utils"
 import dynamic from "next/dynamic"
+import { groupRuleText, type PackageGroup } from "@/components/storefront/PackageGroupSelector"
 
 const PackageConfigurator = dynamic(() => import("@/components/storefront/PackageConfigurator"), { ssr: false })
-
-interface PackageGroup {
-  id: string
-  name: string
-  description?: string
-  required: boolean
-  minSelect: number
-  maxSelect: number
-  discountType?: string
-  discountValue?: number
-  products: any[]
-}
 
 interface PackageTemplate {
   id: string
   title: string
   handle: string
   description?: string
-  basePrice: string
+  basePrice: number
   thumbnail?: string | null
   images: string[]
   status: string
@@ -41,7 +30,9 @@ export default function PackageDetailPage() {
 
   useEffect(() => {
     if (!params.handle) return
-    fetch(`/api/packages/${params.handle}`)
+    // Signed in: every product is shown at the buyer's own (role / contract) price.
+    const token = localStorage.getItem("token")
+    fetch(`/api/packages/${params.handle}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((res) => {
         if (!res.ok) throw new Error("Not found")
         return res.json()
@@ -135,7 +126,7 @@ export default function PackageDetailPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-2 text-xs text-gray-500">
-                        <span>Select {group.minSelect}-{group.maxSelect}</span>
+                        <span>{groupRuleText(group)}</span>
                         {group.discountType && (
                           <span className="px-1.5 py-0.5 bg-green-100 text-green-700 font-semibold rounded">
                             {group.discountType === "PERCENTAGE" ? `${group.discountValue}% off` : `₹${group.discountValue} off`}
@@ -158,29 +149,7 @@ export default function PackageDetailPage() {
 
           {/* Right: Configurator */}
           <div>
-            <PackageConfigurator pkg={{
-              ...pkg,
-              thumbnail: pkg.thumbnail || undefined,
-              basePrice: Number(pkg.basePrice),
-              groups: pkg.groups.map((g) => ({
-                ...g,
-                discountValue: g.discountValue ? Number(g.discountValue) : undefined,
-                maxDiscount: (g as any).maxDiscount ? Number((g as any).maxDiscount) : undefined,
-                products: g.products?.map((p: any) => ({
-                  ...p,
-                  ...(p.product ? {
-                    id: p.product.id,
-                    title: p.product.title,
-                    unitPrice: p.product.unitPrice,
-                    thumbnail: p.product.thumbnail,
-                    images: p.product.images,
-                    compareAtPrice: p.product.compareAtPrice,
-                    isDefault: p.isDefault,
-                  } : {}),
-                })) || [],
-                defaultProductId: g.products?.find((p: any) => p.isDefault)?.productId || null,
-              })),
-            }} />
+            <PackageConfigurator pkg={{ ...pkg, basePrice: Number(pkg.basePrice) }} />
           </div>
         </div>
       </main>

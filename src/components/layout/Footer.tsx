@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
+import { usePathname } from "next/navigation"
 import { Package, Mail, Phone, Facebook, Twitter, Instagram, Linkedin, Send, CreditCard, Truck, Shield, RefreshCw } from "lucide-react"
 import { useSetting } from "@/lib/settings/SiteSettingsProvider"
 
@@ -27,7 +28,14 @@ const policyLinks = [
   { label: "Cancellation Policy", href: "/cancellation" },
 ]
 
+/** The storefront footer isn't shown inside the admin panel. */
 export default function Footer() {
+  const pathname = usePathname()
+  if (pathname?.startsWith("/admin")) return null
+  return <StoreFooter />
+}
+
+function StoreFooter() {
   const siteName = useSetting("siteName", "Wholesale Center")
   const logoUrl = useSetting("logoUrl", "")
   const contactEmail = useSetting("contactEmail", "")

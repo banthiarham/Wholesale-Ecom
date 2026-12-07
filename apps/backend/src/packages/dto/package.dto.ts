@@ -7,6 +7,9 @@ import {
   ValidateNested,
   IsNumber,
   Min,
+  Max,
+  ArrayMinSize,
+  IsObject,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -56,6 +59,22 @@ export class CreatePackageGroupDto {
   @IsArray()
   @IsString({ each: true })
   productIds?: string[];
+
+  /** For products with variants: productId → the variant ids this group offers (missing / empty = all). */
+  @IsOptional()
+  @IsObject()
+  productVariantIds?: Record<string, string[]>;
+
+  /** Customer may choose a quantity for each picked product. */
+  @IsOptional()
+  @IsBoolean()
+  allowQuantity?: boolean;
+
+  /** Most units the customer may pick in this group in total (null / empty = no limit). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxQuantity?: number | null;
 
   @IsOptional()
   @IsString()
@@ -150,6 +169,22 @@ export class UpdatePackageGroupDto {
   @IsString({ each: true })
   productIds?: string[];
 
+  /** For products with variants: productId → the variant ids this group offers (missing / empty = all). */
+  @IsOptional()
+  @IsObject()
+  productVariantIds?: Record<string, string[]>;
+
+  /** Customer may choose a quantity for each picked product. */
+  @IsOptional()
+  @IsBoolean()
+  allowQuantity?: boolean;
+
+  /** Most units the customer may pick in this group in total (null / empty = no limit). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxQuantity?: number | null;
+
   @IsOptional()
   @IsString()
   defaultProductId?: string;
@@ -204,6 +239,18 @@ export class PackageSelectionDto {
 
   @IsString()
   productId: string;
+
+  /** Units of this product in one package (only when the group allows quantities). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  quantity?: number;
+
+  /** Required when the product has variants. */
+  @IsOptional()
+  @IsString()
+  variantId?: string;
 }
 
 export class AddPackageToCartDto {
@@ -233,4 +280,11 @@ export class CalculatePackagePriceDto {
   @ValidateNested({ each: true })
   @Type(() => PackageSelectionDto)
   selections: PackageSelectionDto[];
+
+  /** How many of the whole package (role / tier prices depend on the total units). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  quantity?: number;
 }

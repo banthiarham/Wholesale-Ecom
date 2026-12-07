@@ -33,6 +33,9 @@ export class PaymentsService {
   }
 
   async create(orderId: string, provider: string, amount: number) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { totalAmount: true } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (amount > Number(order.totalAmount)) throw new BadRequestException('Payment amount cannot be more than the order total');
     return this.prisma.payment.create({
       data: {
         orderId,

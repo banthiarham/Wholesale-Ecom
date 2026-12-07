@@ -161,7 +161,9 @@ export default function ProductDetailPage() {
       const qs = new URLSearchParams({ productId: product.id, quantity: String(quantity) })
       if (inCartQty > 0) qs.set("inCart", String(inCartQty))
       if (offerChoice) qs.set("choice", offerChoice)
-      fetch(`/api/rules/product-offers?${qs.toString()}`)
+      // Signed in: offers meant only for the buyer's role are included.
+      const tok = localStorage.getItem("token")
+      fetch(`/api/rules/product-offers?${qs.toString()}`, { headers: tok ? { Authorization: `Bearer ${tok}` } : {} })
         .then((r) => (r.ok ? r.json() : { offers: [], appliedId: null }))
         .then((d) => {
           if (cancelled) return
@@ -206,9 +208,13 @@ export default function ProductDetailPage() {
 
           const packageTemplateId = data.product.metadata?.packageTemplateId || data.product.metadata?.package_template_id
           if (packageTemplateId) {
+            // The storefront version: every product each group offers, at this buyer's own price.
+            const tok = localStorage.getItem("token")
             fetch(`/api/packages/${packageTemplateId}/detail`)
               .then((r) => r.json())
-              .then((pkgRes) => { if (pkgRes.id || pkgRes.package) setPackageData(pkgRes.id ? pkgRes : pkgRes.package) })
+              .then((d) => { const h = (d.package || d)?.handle; if (!h) throw new Error("no package"); return fetch(`/api/packages/${h}`, { headers: tok ? { Authorization: `Bearer ${tok}` } : {} }) })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((pkgRes) => setPackageData(pkgRes?.package || null))
               .catch(() => setPackageData(null))
           }
         }
@@ -767,7 +773,7 @@ export default function ProductDetailPage() {
 
                 {/* Package Configurator or Add to Cart */}
                 {packageData ? (
-                  <PackageConfigurator pkg={packageData} userId={user?.id} />
+                  <PackageConfigurator pkg={packageData} />
                 ) : (
                   <>
                     <div className="flex items-center gap-2">

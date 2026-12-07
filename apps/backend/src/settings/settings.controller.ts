@@ -23,6 +23,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { UserRole } from '@prisma/client';
 import { SettingsService } from './settings.service';
+import { imageUploadOptions } from '../common/upload-filters';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 
 @ApiTags('Settings')
@@ -79,6 +80,7 @@ export class SettingsController {
   @ApiOperation({ summary: 'Upload settings image (Admin only)' })
   @UseInterceptors(
     FileInterceptor('file', {
+      ...imageUploadOptions,
       storage: diskStorage({
         destination: (_req, _file, cb) => {
           const dir = path.join(process.cwd(), 'uploads', 'settings');

@@ -216,6 +216,14 @@ export class PaymentGatewaysService {
     if (data.webhookUrl !== undefined) updateData.webhookUrl = data.webhookUrl;
 
     if (data.credentials) {
+      // The edit form is filled with the MASKED values we send out ("2390****2093"). A field the admin didn't
+      // retype comes back masked: keep the stored secret for it instead of saving the mask as the new key.
+      const stored = gateway.credentials ? this.decryptCredentials(String(gateway.credentials)) : {};
+      const merged: Record<string, string> = {};
+      for (const [k, v] of Object.entries(data.credentials)) {
+        merged[k] = typeof v === 'string' && v.includes('****') && stored[k] ? stored[k] : v;
+      }
+      data.credentials = merged;
       const provider = this.factory.getProvider(gateway.provider);
       if (!provider.validateCredentials(data.credentials)) {
         throw new BadRequestException(`Invalid credentials for ${gateway.provider}. Required fields are missing.`);

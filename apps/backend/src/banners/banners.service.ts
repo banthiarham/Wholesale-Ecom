@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateBannerDto } from './dto/create-banner.dto';
 import { UpdateBannerDto } from './dto/update-banner.dto';
@@ -36,7 +36,9 @@ export class BannersService {
   }
 
   async findOne(id: string) {
-    return this.prisma.banner.findUnique({ where: { id } });
+    const banner = await this.prisma.banner.findUnique({ where: { id } });
+    if (!banner) throw new NotFoundException('Banner not found');
+    return banner;
   }
 
   async create(dto: CreateBannerDto) {
@@ -52,6 +54,9 @@ export class BannersService {
   }
 
   async reorder(ids: string[]) {
+    if (!Array.isArray(ids) || ids.length === 0 || ids.some((x) => typeof x !== 'string')) {
+      throw new BadRequestException('ids must be a non-empty list of banner ids');
+    }
     return this.prisma.$transaction(
       ids.map((id, index) =>
         this.prisma.banner.update({

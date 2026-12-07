@@ -1,4 +1,8 @@
-import { IsString, IsOptional, Matches, MaxLength } from 'class-validator';
+import { IsString, IsOptional, Matches, MaxLength, IsIn, IsEmail, ValidateIf } from 'class-validator';
+import { INDIAN_STATES } from '../../common/indian-states';
+
+const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const HEX_MSG = { message: 'Colours must be hex codes like #1a2b3c' };
 import { ApiProperty } from '@nestjs/swagger';
 
 export class UpdateSettingsDto {
@@ -25,16 +29,19 @@ export class UpdateSettingsDto {
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @Matches(HEX, HEX_MSG)
   primaryColor?: string;
 
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @Matches(HEX, HEX_MSG)
   secondaryColor?: string;
 
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @Matches(HEX, HEX_MSG)
   accentColor?: string;
 
   @ApiProperty({ required: false })
@@ -80,6 +87,8 @@ export class UpdateSettingsDto {
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @ValidateIf((o) => !!o.contactEmail)
+  @IsEmail({}, { message: 'Enter a valid contact email' })
   contactEmail?: string;
 
   @ApiProperty({ required: false })
@@ -110,11 +119,13 @@ export class UpdateSettingsDto {
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @Matches(HEX, HEX_MSG)
   announcementBarColor?: string;
 
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @Matches(HEX, HEX_MSG)
   announcementBarBgColor?: string;
 
   @ApiProperty({ required: false })
@@ -135,6 +146,8 @@ export class UpdateSettingsDto {
   @ApiProperty({ required: false, description: "The business's own GST-registered state, e.g. Maharashtra — used to determine CGST+SGST vs IGST" })
   @IsString()
   @IsOptional()
+  @ValidateIf((o) => !!o.businessState)
+  @IsIn(INDIAN_STATES as string[], { message: 'Business state must be an Indian state or union territory' })
   businessState?: string;
 
   @ApiProperty({ required: false, description: 'Days after delivery a customer can request a return/replacement (0 = off)' })

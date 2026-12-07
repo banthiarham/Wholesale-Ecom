@@ -48,7 +48,7 @@ export class PaymentReceiptsService {
   private async loadOrder(orderId: string, actor: Actor) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { payment: { include: { receipts: { orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }] } } } },
+      include: { payment: { include: { receipts: { orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }], include: { customerReceipt: { select: { id: true, receiptNumber: true, amount: true, status: true } } } } } } },
     });
     if (!order || (!actor.isAdmin && order.userId !== actor.id)) throw new NotFoundException('Order not found');
     return order;
@@ -58,7 +58,8 @@ export class PaymentReceiptsService {
     const order = await this.loadOrder(orderId, actor);
     return {
       summary: PaymentReceiptsService.summarize(Number(order.totalAmount), order.payment),
-      receipts: order.payment?.receipts || [],
+      // Which receipt (RCT-…) a payment came from is for admins only.
+      receipts: (order.payment?.receipts || []).map((r: any) => (actor.isAdmin ? r : { ...r, customerReceipt: undefined, customerReceiptId: undefined })),
     };
   }
 

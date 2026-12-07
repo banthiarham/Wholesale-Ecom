@@ -170,7 +170,7 @@ export default function AdminOrderDetailPage() {
 
   useEffect(() => {
     loadOrder()
-    fetch("/api/delivery-partners").then((r) => r.json()).then(setPartners).catch((err) => console.error("Failed to fetch delivery partners:", err))
+    fetch("/api/delivery-partners", { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } }).then((r) => r.json()).then(setPartners).catch((err) => console.error("Failed to fetch delivery partners:", err))
   }, [loadOrder])
 
   // Runs an admin action, then reloads the full order so every card reflects the change.
@@ -492,7 +492,7 @@ export default function AdminOrderDetailPage() {
             </div>
 
             <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
-              <PaymentReceipts orderId={order.id} mode="admin" orderStatus={order.status} onChange={() => loadOrder()} />
+              <PaymentReceipts orderId={order.id} mode="admin" orderStatus={order.status} onChange={() => loadOrder()} customer={order.user && (order as any).userId ? { id: (order as any).userId, firstName: order.user.firstName, lastName: order.user.lastName, email: order.user.email, companyName: order.user.companyName } : null} />
             </div>
 
             {refund && (

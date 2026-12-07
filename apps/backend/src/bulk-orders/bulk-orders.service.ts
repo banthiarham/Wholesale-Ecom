@@ -24,6 +24,9 @@ export class BulkOrdersService {
   }
 
   async create(dto: CreateBulkOrderDto, userId: string | null, attachmentUrl?: string) {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    if (new Date(dto.expectedDeliveryDate) < today) throw new BadRequestException('Expected delivery date cannot be in the past');
+    if (/^\s*-/.test(dto.quantity)) throw new BadRequestException('Quantity cannot be negative');
     if (dto.productId) {
       const product = await this.prisma.product.findUnique({ where: { id: dto.productId } });
       if (!product) throw new BadRequestException('Selected product was not found');
@@ -91,6 +94,7 @@ export class BulkOrdersService {
     const bulkOrder = await this.prisma.bulkOrder.findUnique({ where: { id } });
     if (!bulkOrder) throw new NotFoundException('Bulk order request not found');
 
+    if (status === BulkOrderStatus.PENDING) throw new BadRequestException('Choose Accept or Reject');
     if (bulkOrder.status !== BulkOrderStatus.PENDING) {
       throw new BadRequestException('This request has already been decided');
     }

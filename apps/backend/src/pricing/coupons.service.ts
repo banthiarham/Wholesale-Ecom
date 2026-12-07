@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCouponDto } from './dto/create-coupon.dto';
+import { assertDiscountValue, assertDateRange, assertNonNegative, assertWholeNumber, assertPrice } from './validation';
 
 @Injectable()
 export class CouponsService {
@@ -17,6 +18,11 @@ export class CouponsService {
   }
 
   async create(dto: CreateCouponDto) {
+    assertDiscountValue(dto.type, dto.value, 'Coupon value');
+    assertDateRange(dto.startDate, dto.endDate);
+    assertNonNegative('Minimum order value', dto.minOrderValue);
+    assertWholeNumber('Maximum uses', dto.maxUses, 1);
+    if (!dto.code?.trim()) throw new BadRequestException('Coupon code is required.');
     return this.prisma.coupon.create({
       data: {
         code: dto.code.toUpperCase(),
@@ -31,6 +37,10 @@ export class CouponsService {
   }
 
   async update(id: string, dto: Partial<CreateCouponDto>) {
+    assertDiscountValue(dto.type, dto.value, 'Coupon value');
+    assertDateRange(dto.startDate, dto.endDate);
+    assertNonNegative('Minimum order value', dto.minOrderValue);
+    assertWholeNumber('Maximum uses', dto.maxUses, 1);
     const data: any = { ...dto };
     if (dto.startDate) data.startDate = new Date(dto.startDate);
     if (dto.endDate) data.endDate = new Date(dto.endDate);

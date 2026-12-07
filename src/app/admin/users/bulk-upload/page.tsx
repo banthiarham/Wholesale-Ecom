@@ -81,8 +81,10 @@ export default function BulkUserUploadPage() {
     try {
       const formData = new FormData()
       formData.append("file", file)
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000"
-      const response = await fetch(`${apiBase}/api/v1/users/bulk-upload`, {
+      // Same-origin path: behind Caddy (localhost and production) /api/v1 goes straight to the backend, so slow
+      // imports aren't cut off by the Next.js proxy; in plain `next dev` next.config rewrites it to the API.
+      // (NEXT_PUBLIC_API_URL can be a Docker-internal host such as http://backend:3000 the browser can't reach.)
+      const response = await fetch("/api/v1/users/bulk-upload", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,

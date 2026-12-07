@@ -56,7 +56,7 @@ export class PackagesController {
   @ApiHeader({ name: 'x-session-id', required: false, description: 'Guest session identifier' })
   async calculatePrice(@Body() dto: CalculatePackagePriceDto, @Req() req: any) {
     const userId = req.user?.id;
-    return this.packagesService.calculatePackagePrice(dto.packageId, dto.selections, userId);
+    return this.packagesService.calculatePackagePrice(dto.packageId, dto.selections, userId, dto.quantity || 1);
   }
 
   @Post('cart')
@@ -67,15 +67,18 @@ export class PackagesController {
   async addToCart(@Body() dto: AddPackageToCartDto, @Req() req: any) {
     const userId = req.user?.id;
     const sessionId = dto.sessionId || req.headers['x-session-id'] as string;
-    return this.packagesService.addPackageToCart(dto, userId, sessionId);
+    // The buyer's role lets role-targeted rules (e.g. non-purchasable for a role) apply to package items too.
+    const userRole = req.user ? req.user.effectiveRole || req.user.roleRel?.name || req.user.role : undefined;
+    return this.packagesService.addPackageToCart(dto, userId, sessionId, userRole);
   }
 
   // ── Parameterized routes ──
 
   @Get(':handle')
-  @ApiOperation({ summary: 'Get package template by handle' })
-  async findByHandle(@Param('handle') handle: string) {
-    const pkg = await this.packagesService.findByHandle(handle);
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({ summary: 'Get a published package by handle: every product each group offers, at the signed-in buyer price' })
+  async findByHandle(@Param('handle') handle: string, @Req() req: any) {
+    const pkg = await this.packagesService.findForStorefront(handle, req.user?.id);
     return { package: pkg };
   }
 

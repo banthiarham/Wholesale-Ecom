@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
+import { usePathname } from "next/navigation"
 import Image from "next/image"
 import { X, ShoppingCart, ShoppingBag, Minus, Plus, Trash2, Package, ArrowRight, Gift } from "lucide-react"
 import { formatPrice, getCartSessionId } from "@/lib/utils"
@@ -243,11 +244,12 @@ export function CartDrawerProvider({ children }: { children: ReactNode }) {
     0
   )
   const hasGst = items.some((item) => itemGstRate(item) > 0)
+  const inAdmin = !!usePathname()?.startsWith("/admin")
 
   return (
     <CartDrawerContext.Provider value={{ openCartDrawer, closeCartDrawer }}>
       {children}
-      <div className={`fixed inset-0 z-[95] overflow-hidden ${isOpen ? "pointer-events-auto" : "pointer-events-none"}`} aria-hidden={!isOpen}>
+      <div className={`fixed inset-0 z-[95] overflow-hidden ${inAdmin ? "hidden" : ""} ${isOpen ? "pointer-events-auto" : "pointer-events-none"}`} aria-hidden={!isOpen}>
         <div
           className={`absolute inset-0 bg-black/50 transition-opacity duration-300 ${isOpen ? "opacity-100" : "opacity-0"}`}
           onClick={closeCartDrawer}

@@ -1485,6 +1485,10 @@ model PackageGroup {
   required      Boolean         @default(true)
   minSelect     Int             @default(1)
   maxSelect     Int             @default(1)
+  /// Customer may choose how many units of each picked product (e.g. 2 sticks of RAM).
+  allowQuantity Boolean         @default(false)
+  /// Most units the customer may pick in this group in total (null = no limit).
+  maxQuantity   Int?
   sortOrder     Int             @default(0)
   discountType  String? // "PERCENTAGE" | "FLAT" | null
   discountValue Decimal?        @db.Decimal(12, 2)
@@ -1509,6 +1513,8 @@ model PackageGroupProduct {
   product   Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
   sortOrder Int          @default(0)
   isDefault Boolean      @default(false)
+  /// For a product with variants: the variants this group offers. Empty = all of its active variants.
+  variantIds String[]    @default([])
 
   @@unique([groupId, productId])
   @@index([groupId])

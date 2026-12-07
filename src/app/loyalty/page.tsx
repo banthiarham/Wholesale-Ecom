@@ -196,7 +196,7 @@ export default function LoyaltyPage() {
                   <span className="text-sm text-gray-500">{account.lifetimePoints} / {nextTier.minPoints} lifetime points</span>
                 </div>
                 <div className="w-full bg-gray-200 rounded-full h-3">
-                  <div className="bg-primary-600 h-3 rounded-full transition-all" style={{ width: `${Math.min(progressPercent, 100)}%` }} />
+                  <div className="bg-primary-600 h-3 rounded-full transition-all" style={{ width: `${Math.max(0, Math.min(progressPercent, 100))}%` }} />
                 </div>
                 <p className="text-xs text-gray-500 mt-2">Earn {nextTier.minPoints - account.lifetimePoints} more lifetime points to reach {nextTier.name}</p>
               </div>

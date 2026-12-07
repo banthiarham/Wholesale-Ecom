@@ -21,6 +21,8 @@ interface BulkResult {
   imagesDownloaded: number
   imagesUploaded: number
   rolePricesSet?: number
+  variantsCreated?: number
+  variantsUpdated?: number
   rolePriceWarnings?: string[]
 }
 
@@ -35,7 +37,7 @@ const roleQtyHeader = (role: PricingRole) => `Min Quantity - ${role.label}`
 const rolePriceHeader = (role: PricingRole) => `Wholesale Price - ${role.label}`
 
 const WOO_PRODUCT_HEADERS = [
-  "ID", "Type", "SKU", "GTIN, UPC, EAN, or ISBN", "Name", "Published", "Is featured?",
+  "ID", "Type", "SKU", "HSN Code", "GTIN, UPC, EAN, or ISBN", "Name", "Published", "Is featured?",
   "Visibility in catalog", "Short description", "Description", "Date sale price starts",
   "Date sale price ends", "Tax status", "Tax class", "In stock?", "Stock", "Low stock amount",
   "Backorders allowed?", "Sold individually?", "Weight (kg)", "Length (cm)", "Width (cm)",
@@ -89,7 +91,7 @@ export default function AdminBulkProductUploadPage() {
       "In stock?": 1, Stock: 200, Description: "Product description here",
       "Regular price": 1299, "Sale price": 999, Categories: "Electronics",
       Tags: "tag1, tag2", Images: "https://example.com/img1.jpg, https://example.com/img2.jpg",
-      Brands: "Vendor Name",
+      Brands: "Vendor Name", "HSN Code": "8517",
     }
     // Sample role price on the first role only, so it is clear both cells go together.
     if (roles.length > 0) {
@@ -201,10 +203,11 @@ export default function AdminBulkProductUploadPage() {
       // can legitimately run well past the Next.js dev-server rewrite proxy's own
       // request timeout (~30s), which then kills the connection and returns a
       // non-JSON error page — surfacing here as a misleading "Network error" once
-      // `res.json()` fails to parse it. Calling the backend directly sidesteps
-      // that proxy hop so genuinely slow (but successful) imports aren't cut off.
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000"
-      const res = await fetch(`${apiBase}/api/v1/products/bulk-upload-excel`, {
+      // `res.json()` fails to parse it.
+      // Same-origin path: behind Caddy (localhost and production) /api/v1 goes straight to the backend, so slow
+      // imports aren't cut off by the Next.js proxy; in plain `next dev` next.config rewrites it to the API.
+      // (NEXT_PUBLIC_API_URL can be a Docker-internal host such as http://backend:3000 the browser can't reach.)
+      const res = await fetch("/api/v1/products/bulk-upload-excel", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
@@ -226,6 +229,8 @@ export default function AdminBulkProductUploadPage() {
           imagesDownloaded: data.imagesDownloaded || 0,
           imagesUploaded: data.imagesUploaded || 0,
           rolePricesSet: data.rolePricesSet || 0,
+          variantsCreated: data.variantsCreated || 0,
+          variantsUpdated: data.variantsUpdated || 0,
           rolePriceWarnings: data.rolePriceWarnings || [],
         })
       } else {
@@ -318,6 +323,7 @@ export default function AdminBulkProductUploadPage() {
               {[
                 { col: "SKU", req: "Yes", desc: "Unique product SKU — used to match existing products", ex: "WEP-001" },
                 { col: "Name", req: "Yes", desc: "Product name", ex: "Power Bank 20000mAh" },
+                { col: "HSN Code", req: "No", desc: "HSN/SAC code printed on invoices. Replaces the saved code when filled", ex: "8507" },
                 { col: "Regular price / Sale price", req: "Yes", desc: "Sale price is used when present; otherwise regular price", ex: "1299 / 999" },
                 { col: "Min Quantity - Role / Wholesale Price - Role", req: "No", desc: "Role price tier: minimum quantity to unlock it, and the price per unit. Fill both cells for a role", ex: "20 / 899" },
                 { col: "Stock", req: "No", desc: "Current inventory quantity", ex: "200" },
@@ -327,6 +333,7 @@ export default function AdminBulkProductUploadPage() {
                 { col: "Categories", req: "No", desc: "First category is matched or created automatically", ex: "Electronics" },
                 { col: "Tags", req: "No", desc: "Comma-separated tags", ex: "electronics, battery" },
                 { col: "Images", req: "No", desc: "Comma-separated image URLs — downloaded and stored automatically", ex: "https://img.host/a.jpg" },
+                { col: "Parent + Attribute 1 name / value(s)", req: "No", desc: "Variants: give the main product Type \"variable\"; each variant row puts the main product's SKU in Parent, its own SKU, price, stock, and its option (e.g. Color / Red)", ex: "WEP-100 · Color · Red" },
               ].map((r) => (
                 <tr key={r.col} className={`hover:bg-gray-50 dark:hover:bg-gray-800/50 ${r.col === "images" ? "bg-amber-50/50 dark:bg-amber-900/10" : ""}`}>
                   <td className="px-3 py-2 font-mono text-xs font-medium text-gray-900 dark:text-gray-100">{r.col}</td>
@@ -489,6 +496,17 @@ export default function AdminBulkProductUploadPage() {
               </>
             )}
           </div>
+
+          {((result.variantsCreated ?? 0) + (result.variantsUpdated ?? 0)) > 0 && (
+            <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800 rounded-lg p-4 mb-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle size={16} className="text-emerald-500 dark:text-emerald-400" />
+                <p className="text-sm font-medium text-emerald-800 dark:text-emerald-400">
+                  Variants: {result.variantsCreated ?? 0} added, {result.variantsUpdated ?? 0} updated (from rows with a Parent SKU)
+                </p>
+              </div>
+            </div>
+          )}
 
           {(result.rolePricesSet ?? 0) > 0 && (
             <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800 rounded-lg p-4 mb-3">

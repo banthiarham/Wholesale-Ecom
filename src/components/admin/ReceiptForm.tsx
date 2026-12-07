@@ -28,7 +28,7 @@ export interface Receipt {
   allocations: ReceiptAllocation[]
 }
 interface OpenOrder { id: string; orderNumber: string; invoiceNumber: string | null; createdAt: string; total: number; paid: number; balance: number; allocated: number }
-interface Customer { id: string; firstName: string; lastName: string; email: string; companyName?: string | null }
+export interface Customer { id: string; firstName: string; lastName: string; email: string; companyName?: string | null }
 
 const inputCls = "px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
 const authHeader = () => ({ Authorization: `Bearer ${typeof window !== "undefined" ? localStorage.getItem("token") || "" : ""}` })
@@ -45,15 +45,21 @@ export default function ReceiptForm({
   onMethodsChanged,
   onClose,
   onSaved,
+  presetCustomer,
+  presetOrderId,
 }: {
   receipt?: Receipt | null
+  /** Opened from an order: the customer is fixed... */
+  presetCustomer?: Customer | null
+  /** ...and this order is listed first and pre-filled with its balance. */
+  presetOrderId?: string
   methods: PaymentMethod[]
   onMethodsChanged: () => void
   onClose: () => void
   onSaved: (r: Receipt) => void
 }) {
   const isEdit = !!receipt
-  const [customer, setCustomer] = useState<Customer | null>(receipt ? { ...receipt.user } : null)
+  const [customer, setCustomer] = useState<Customer | null>(receipt ? { ...receipt.user } : presetCustomer || null)
   const [query, setQuery] = useState("")
   const [hits, setHits] = useState<Customer[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -92,12 +98,21 @@ export default function ReceiptForm({
       .then((r) => r.json())
       .then((list: OpenOrder[]) => {
         if (cancelled) return
-        setOpenOrders(Array.isArray(list) ? list : [])
+        const rows = Array.isArray(list) ? list : []
+        // The order this was opened from comes first.
+        if (presetOrderId) rows.sort((a, b) => (a.id === presetOrderId ? -1 : b.id === presetOrderId ? 1 : 0))
+        setOpenOrders(rows)
         if (receipt) {
           const init: Record<string, string> = {}
           for (const a of receipt.allocations) init[a.orderId] = String(a.amount)
           setAlloc(init)
-        } else setAlloc({})
+        } else {
+          const here = presetOrderId ? rows.find((o) => o.id === presetOrderId) : null
+          if (here && here.balance > 0) {
+            setAlloc({ [here.id]: String(here.balance) })
+            setAmount((a) => a || String(here.balance))
+          } else setAlloc({})
+        }
       })
       .catch(() => !cancelled && setOpenOrders([]))
       .finally(() => !cancelled && setLoadingOrders(false))
@@ -181,7 +196,7 @@ export default function ReceiptForm({
           {isEdit || customer ? (
             <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 text-sm">
               <span className="text-gray-900 dark:text-gray-100"><b>{customerName(customer!)}</b>{customer!.companyName ? ` · ${customer!.companyName}` : ""} <span className="text-gray-500">({customer!.email})</span></span>
-              {!isEdit && <button type="button" onClick={() => { setCustomer(null); setQuery(""); setPickerOpen(true) }} className="text-xs text-primary-600 hover:underline">Change</button>}
+              {!isEdit && !presetCustomer && <button type="button" onClick={() => { setCustomer(null); setQuery(""); setPickerOpen(true) }} className="text-xs text-primary-600 hover:underline">Change</button>}
             </div>
           ) : (
             <div className="relative">
@@ -277,7 +292,7 @@ export default function ReceiptForm({
                     const over = v > o.balance + 0.004
                     return (
                       <tr key={o.id}>
-                        <td className="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100">{orderLabel(o)}</td>
+                        <td className="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100">{orderLabel(o)}{o.id === presetOrderId && <span className="ml-1.5 rounded bg-primary-50 dark:bg-primary-900/30 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:text-primary-400">This order</span>}</td>
                         <td className="py-2 pr-3 text-gray-600 dark:text-gray-400">{new Date(o.createdAt).toLocaleDateString("en-IN")}</td>
                         <td className="py-2 pr-3 text-right text-gray-600 dark:text-gray-400">{formatPrice(o.total)}</td>
                         <td className="py-2 pr-3 text-right text-gray-900 dark:text-gray-100">{formatPrice(o.balance)}</td>

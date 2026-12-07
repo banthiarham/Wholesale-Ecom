@@ -341,6 +341,46 @@ export class CustomerReceiptsService {
     return this.get(id);
   }
 
+  /**
+   * Links an existing receipt to one order (from the order page): sets how much of the receipt goes to that order,
+   * keeping its other allocations. The money comes out of what the receipt still holds on account.
+   */
+  async link(id: string, adminId: string, orderId: string, amountInput: number) {
+    const amount = round2(Number(amountInput));
+    if (!orderId) throw new BadRequestException('Choose the order');
+    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('Enter an amount greater than 0');
+    const receipt = await this.prisma.customerReceipt.findUnique({ where: { id } });
+    if (!receipt) throw new NotFoundException('Receipt not found');
+    if (receipt.status === 'REVERSED') throw new BadRequestException('A reversed receipt cannot be linked');
+
+    const affected = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.paymentReceipt.findMany({ where: { customerReceiptId: id, status: 'VERIFIED' }, include: { payment: { select: { orderId: true } } } });
+      const others = current.filter((a) => a.payment.orderId !== orderId).map((a) => ({ orderId: a.payment.orderId, amount: Number(a.amount) }));
+      const free = round2(Number(receipt.amount) - others.reduce((s, a) => s + a.amount, 0));
+      if (amount > free + 0.005) throw new BadRequestException(`Receipt ${receipt.receiptNumber} only has ${money(Math.max(0, free))} left to apply`);
+      return this.setAllocations(tx, receipt, [...others, { orderId, amount }], adminId);
+    });
+    await this.recomputeAll(affected);
+    await this.prisma.customerReceipt.update({ where: { id }, data: { updatedBy: adminId } });
+    return this.get(id);
+  }
+
+  /** Takes a receipt off one order. The money goes back on the customer's account as an advance. */
+  async unlink(id: string, adminId: string, orderId: string) {
+    const receipt = await this.prisma.customerReceipt.findUnique({ where: { id } });
+    if (!receipt) throw new NotFoundException('Receipt not found');
+    if (receipt.status === 'REVERSED') throw new BadRequestException('This receipt is reversed');
+    const affected = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.paymentReceipt.findMany({ where: { customerReceiptId: id, status: 'VERIFIED' }, include: { payment: { select: { orderId: true } } } });
+      if (!current.some((a) => a.payment.orderId === orderId)) throw new BadRequestException('This receipt is not linked to that order');
+      const keep = current.filter((a) => a.payment.orderId !== orderId).map((a) => ({ orderId: a.payment.orderId, amount: Number(a.amount) }));
+      return this.setAllocations(tx, receipt, keep, adminId);
+    });
+    await this.recomputeAll(affected);
+    await this.prisma.customerReceipt.update({ where: { id }, data: { updatedBy: adminId } });
+    return this.get(id);
+  }
+
   async reverse(id: string, adminId: string, reasonInput?: string) {
     const reason = reasonInput?.trim();
     if (!reason) throw new BadRequestException('Give a reason for reversing this receipt');

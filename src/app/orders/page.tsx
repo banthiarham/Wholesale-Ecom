@@ -125,7 +125,7 @@ export default function OrdersPage() {
   const handleCancel = useCallback(async (e: React.MouseEvent, order: Order) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!confirm(`Cancel order #${order.orderNumber.slice(0, 8)}?`)) return
+    if (!confirm(`Cancel order #${order.orderNumber.slice(0, 8).toUpperCase()}?`)) return
     setCancellingId(order.id)
     try {
       const token = localStorage.getItem("token")

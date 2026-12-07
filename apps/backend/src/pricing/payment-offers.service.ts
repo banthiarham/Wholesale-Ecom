@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreatePaymentOfferDto } from './dto/create-payment-offer.dto';
+import { assertDiscountValue, assertDateRange, assertNonNegative, assertWholeNumber, assertPrice } from './validation';
 
 @Injectable()
 export class PaymentOffersService {
@@ -29,6 +30,10 @@ export class PaymentOffersService {
   }
 
   async create(dto: CreatePaymentOfferDto) {
+    assertDiscountValue(dto.type, dto.value, 'Offer value');
+    assertDateRange(dto.startDate, dto.endDate);
+    assertNonNegative('Maximum discount', dto.maxDiscount);
+    assertNonNegative('Minimum order value', dto.minOrderValue);
     return this.prisma.paymentOffer.create({
       data: {
         name: dto.name,
@@ -50,6 +55,10 @@ export class PaymentOffersService {
   }
 
   async update(id: string, dto: Partial<CreatePaymentOfferDto>) {
+    assertDiscountValue(dto.type, dto.value, 'Offer value');
+    assertDateRange(dto.startDate, dto.endDate);
+    assertNonNegative('Maximum discount', dto.maxDiscount);
+    assertNonNegative('Minimum order value', dto.minOrderValue);
     return this.prisma.paymentOffer.update({
       where: { id },
       data: {

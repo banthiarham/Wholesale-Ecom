@@ -21,8 +21,9 @@ export class LoyaltyService {
 
   async earnPoints(userId: string, points: number, description: string, amount?: number) {
     const account = await this.getAccount(userId);
+    if (account.points + points < 0) throw new BadRequestException(`This user only has ${account.points} points to remove.`);
     const newPoints = account.points + points;
-    const newLifetime = account.lifetimePoints + points;
+    const newLifetime = Math.max(0, account.lifetimePoints + points);
     const tier = this.calculateTier(newLifetime);
 
     await this.prisma.$transaction([
@@ -45,11 +46,12 @@ export class LoyaltyService {
 
     await this.prisma.$transaction([
       this.prisma.loyaltyTransaction.create({
-        data: { accountId: account.id, type: 'REDEEM', points: -points, description },
+        data: { accountId: account.id, type: 'REDEEM', points: -points, amount: points, description: description || 'Points redeemed for wallet credit' },
       }),
+      // 1 point = ₹1 of wallet credit, spendable at checkout.
       this.prisma.loyaltyAccount.update({
         where: { id: account.id },
-        data: { points: account.points - points },
+        data: { points: account.points - points, walletBalance: { increment: points } },
       }),
     ]);
 
