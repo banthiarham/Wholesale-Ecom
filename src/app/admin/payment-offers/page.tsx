@@ -141,9 +141,20 @@ export default function AdminPaymentOffersPage() {
       const res = await fetch(`/api/pricing/payment-offers/${o.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
-        body: JSON.stringify({ ...o, isActive: !o.isActive, startDate: o.startDate, endDate: o.endDate }),
+        // Only the fields the server accepts: sending the whole record back is rejected.
+        body: JSON.stringify({
+          name: o.name, offerType: o.offerType, type: o.type, value: Number(o.value),
+          maxDiscount: o.maxDiscount ? Number(o.maxDiscount) : undefined,
+          minOrderValue: o.minOrderValue ? Number(o.minOrderValue) : undefined,
+          bankName: o.bankName || undefined, upiApp: o.upiApp || undefined, cardType: o.cardType || undefined,
+          startDate: o.startDate, endDate: o.endDate,
+          productId: o.productId || undefined, categoryId: o.categoryId || undefined,
+          description: o.description || undefined,
+          isActive: !o.isActive,
+        }),
       })
       if (res.ok) loadOffers()
+      else { const d = await res.json().catch(() => ({})); alert(d.message || "Failed to update offer") }
     } catch (e) { console.error(e) }
   }
 

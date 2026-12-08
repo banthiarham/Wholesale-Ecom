@@ -113,9 +113,9 @@ export default function PackagesPage() {
                   className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden hover:shadow-lg hover:-translate-y-1 transition-all group"
                 >
                   {/* Image area */}
-                  <div className="relative h-48 bg-gradient-to-br from-primary-500 to-primary-700 overflow-hidden">
+                  <div className={`relative h-48 overflow-hidden ${image ? "bg-gray-50" : "bg-gradient-to-br from-primary-500 to-primary-700"}`}>
                     {image ? (
-                      <img src={image} alt={pkg.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                      <img src={image} alt={pkg.title} className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform duration-300" />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
                         <Layers size={48} className="text-white/30" />

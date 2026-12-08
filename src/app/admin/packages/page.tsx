@@ -14,6 +14,7 @@ import {
   Save,
   Loader2,
   Search,
+  ImagePlus,
 } from "lucide-react"
 import { SkeletonTable } from "@/components/admin/Skeleton"
 import { AdminStatusBadge, type AdminBadgeVariant } from "@/lib/adminStatusBadge"
@@ -110,6 +111,9 @@ export default function AdminPackagesPage() {
   const [basePrice, setBasePrice] = useState(0)
   const [status, setStatus] = useState("DRAFT")
   const [groups, setGroups] = useState<PackageGroup[]>([{ ...emptyGroup }])
+  // Package pictures shown to customers; the first one is the main picture.
+  const [images, setImages] = useState<string[]>([])
+  const [uploadingImages, setUploadingImages] = useState(false)
 
   // Lookup data
   const [categories, setCategories] = useState<Category[]>([])
@@ -177,6 +181,27 @@ export default function AdminPackagesPage() {
     }
   }
 
+  const MAX_IMAGES = 5
+  const uploadImages = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    const room = MAX_IMAGES - images.length
+    if (room <= 0) { setError(`At most ${MAX_IMAGES} pictures per package`); return }
+    const fd = new FormData()
+    Array.from(files).slice(0, room).forEach((f) => fd.append("images", f))
+    setUploadingImages(true)
+    setError("")
+    try {
+      const res = await fetch("/api/products/variant-images", { method: "POST", headers: { Authorization: `Bearer ${getToken()}` }, body: fd })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(Array.isArray(data.message) ? data.message.join(", ") : data.message || "Upload failed")
+      setImages((prev) => [...prev, ...(data.uploaded || [])].slice(0, MAX_IMAGES))
+    } catch (err: any) {
+      setError(`Uploading the picture failed: ${err.message}`)
+    } finally {
+      setUploadingImages(false)
+    }
+  }
+
   const generateHandle = (t: string) =>
     t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")
 
@@ -192,6 +217,7 @@ export default function AdminPackagesPage() {
     setBasePrice(0)
     setStatus("DRAFT")
     setGroups([{ ...emptyGroup }])
+    setImages([])
     setEditingId(null)
     setShowForm(false)
     setError("")
@@ -203,6 +229,7 @@ export default function AdminPackagesPage() {
     setDescription(pkg.description || "")
     setBasePrice(Number(pkg.basePrice))
     setStatus(pkg.status)
+    setImages(Array.from(new Set([pkg.thumbnail, ...(pkg.images || [])].filter(Boolean) as string[])))
     setGroups(
       pkg.groups.map((g: any) => ({
         name: g.name,
@@ -235,7 +262,7 @@ export default function AdminPackagesPage() {
       setError("All groups must have a name")
       return
     }
-    const badLimits = groups.find((g) => (g.minSelect || 1) > (g.maxSelect || 1) || (g.maxQuantity != null && g.maxQuantity < (g.minSelect || 1)))
+    const badLimits = groups.find((g) => (!g.allowQuantity && (g.minSelect || 1) > (g.maxSelect || 1)) || (g.maxQuantity != null && g.maxQuantity < (g.minSelect || 1)))
     if (badLimits) {
       setError(`"${badLimits.name}": the minimum can't be more than the maximum`)
       return
@@ -261,6 +288,8 @@ export default function AdminPackagesPage() {
         description: description || undefined,
         basePrice,
         status,
+        thumbnail: images[0] || null,
+        images,
         groups: groups.map((g, i) => ({
           name: g.name,
           required: g.required,
@@ -388,7 +417,16 @@ export default function AdminPackagesPage() {
             <tbody className="divide-y divide-gray-50 dark:divide-gray-800">
               {packages.map((pkg) => (
                 <tr key={pkg.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
-                  <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">{pkg.title}</td>
+                  <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">
+                    <div className="flex items-center gap-3">
+                      {pkg.thumbnail || pkg.images?.[0] ? (
+                        <img src={pkg.thumbnail || pkg.images[0]} alt="" className="w-10 h-10 rounded-md object-cover border border-gray-200 dark:border-gray-700" />
+                      ) : (
+                        <div className="w-10 h-10 rounded-md bg-gray-100 dark:bg-gray-800 flex items-center justify-center"><Layers size={16} className="text-gray-400" /></div>
+                      )}
+                      {pkg.title}
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400 font-mono">{pkg.handle}</td>
                   <td className="px-4 py-3 text-sm text-gray-900 dark:text-gray-100">₹{Number(pkg.basePrice).toLocaleString("en-IN")}</td>
                   <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">{pkg.groups?.length || 0} groups</td>
@@ -446,6 +484,32 @@ export default function AdminPackagesPage() {
             </div>
           </div>
 
+          {/* Pictures shown to customers */}
+          <div className="mb-6">
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Package Images (max {MAX_IMAGES})</label>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">Shown to customers on the package page and in the package list. The first picture is the main one.</p>
+            <div className="flex flex-wrap gap-3">
+              {images.map((src, i) => (
+                <div key={src} className={`relative w-28 h-28 rounded-lg overflow-hidden border-2 ${i === 0 ? "border-primary-500" : "border-gray-200 dark:border-gray-700"}`}>
+                  <img src={src} alt={`Package picture ${i + 1}`} className="w-full h-full object-cover" />
+                  {i === 0 ? (
+                    <span className="absolute bottom-0 inset-x-0 bg-primary-600 text-white text-[10px] text-center py-0.5">Main picture</span>
+                  ) : (
+                    <button type="button" onClick={() => setImages((prev) => [src, ...prev.filter((x) => x !== src)])} className="absolute bottom-0 inset-x-0 bg-black/60 text-white text-[10px] py-0.5 hover:bg-black/80">Make main</button>
+                  )}
+                  <button type="button" onClick={() => setImages((prev) => prev.filter((x) => x !== src))} title="Remove picture" className="absolute top-1 right-1 p-0.5 rounded-full bg-white/90 text-gray-600 hover:text-red-600 shadow"><X size={12} /></button>
+                </div>
+              ))}
+              {images.length < MAX_IMAGES && (
+                <label className={`w-28 h-28 rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-600 flex flex-col items-center justify-center gap-1 text-xs text-gray-500 dark:text-gray-400 cursor-pointer hover:border-primary-400 hover:text-primary-600 ${uploadingImages ? "opacity-60 pointer-events-none" : ""}`}>
+                  {uploadingImages ? <Loader2 size={20} className="animate-spin" /> : <ImagePlus size={20} />}
+                  {uploadingImages ? "Uploading…" : "Add picture"}
+                  <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { uploadImages(e.target.files); e.target.value = "" }} />
+                </label>
+              )}
+            </div>
+          </div>
+
           {/* Groups */}
           <div className="mb-6">
             <div className="flex items-center justify-between mb-3">
@@ -482,10 +546,10 @@ export default function AdminPackagesPage() {
                       <span className="text-gray-700 dark:text-gray-300">Required</span>
                     </label>
                     <div>
-                      <label className="text-xs text-gray-500 dark:text-gray-400" title="Fewest different products the customer must pick in this group">Min products</label>
+                      <label className="text-xs text-gray-500 dark:text-gray-400" title={group.allowQuantity ? "Fewest units the customer must pick in this group" : "Fewest different products the customer must pick in this group"}>{group.allowQuantity ? "Min units" : "Min products"}</label>
                       <input type="number" value={group.minSelect} onChange={(e) => updateGroup(index, { minSelect: Number(e.target.value) })} className="w-full px-2 py-1 border border-gray-200 dark:border-gray-700 rounded text-sm dark:bg-gray-800 dark:text-gray-100" min={1} />
                     </div>
-                    <div>
+                    <div className={group.allowQuantity ? "invisible" : ""}>
                       <label className="text-xs text-gray-500 dark:text-gray-400" title="Most different products the customer may pick in this group (e.g. 2 = two different RAMs)">Max products</label>
                       <input type="number" value={group.maxSelect} onChange={(e) => updateGroup(index, { maxSelect: Number(e.target.value) })} className="w-full px-2 py-1 border border-gray-200 dark:border-gray-700 rounded text-sm dark:bg-gray-800 dark:text-gray-100" min={1} />
                     </div>
@@ -506,7 +570,7 @@ export default function AdminPackagesPage() {
                       <input type="checkbox" checked={!!group.allowQuantity} onChange={(e) => updateGroup(index, { allowQuantity: e.target.checked, maxQuantity: e.target.checked ? group.maxQuantity : null })} className="rounded border-gray-300 dark:border-gray-700 mt-0.5" />
                       <span>
                         <span className="text-gray-700 dark:text-gray-300">Customer chooses the quantity</span>
-                        <span className="block text-xs text-gray-500 dark:text-gray-400">Each picked product gets a quantity box. With Max products above 1, they can mix products (e.g. 2 x Brand A RAM + 1 x Brand B RAM).</span>
+                        <span className="block text-xs text-gray-500 dark:text-gray-400">The customer can mix any products and options in this group, each with its own quantity (e.g. 1 x Black + 1 x White of one cabinet and 5 x another). Only the total units are limited.</span>
                       </span>
                     </label>
                     {group.allowQuantity && (

@@ -76,6 +76,11 @@ interface Props {
 /** What the customer may do in a group, in words. */
 export function groupRuleText(group: PackageGroup) {
   const min = Math.max(1, group.minSelect || 1)
+  if (group.allowQuantity) {
+    const least = min > 1 ? `at least ${min} units` : ""
+    const most = group.maxQuantity ? `up to ${group.maxQuantity} units` : ""
+    return "Mix any products and options" + (least || most ? ` · ${[least, most].filter(Boolean).join(", ")}` : "")
+  }
   const max = Math.max(min, group.maxSelect || 1)
   const pick = max === 1 ? "Choose 1" : min === max ? `Choose ${max}` : min > 1 ? `Choose ${min} to ${max}` : `Choose up to ${max}`
   const qty = group.allowQuantity ? (group.maxQuantity ? `, any quantity (max ${group.maxQuantity} units)` : ", any quantity") : ""
@@ -94,7 +99,9 @@ interface Choice {
 }
 
 export default function PackageGroupSelector({ group, picked, onChange }: Props) {
-  const max = Math.max(1, group.maxSelect || 1)
+  // In a quantity group the customer mixes freely (any products, any options); only the units are limited.
+  const mix = !!group.allowQuantity
+  const max = mix ? Infinity : Math.max(1, group.maxSelect || 1)
   const single = max === 1
   const units = Object.values(picked).reduce((a, b) => a + b, 0)
   const unitsLeft = group.maxQuantity ? group.maxQuantity - units : Infinity
@@ -130,41 +137,51 @@ export default function PackageGroupSelector({ group, picked, onChange }: Props)
 
   const isBlocked = (c: Choice) => !picked[c.key] && (!c.inStock || (!single && (chosenCount >= max || unitsLeft < 1)))
 
-  /** Tick box + price + stock + quantity for one choice. `compact` is a variant row inside a product card. */
-  const renderChoice = (c: Choice, compact?: boolean, children?: React.ReactNode) => {
+  /**
+   * One row the customer can tick: tick box and name on the left, price on the right, and (when picked in a
+   * group with quantities) a quantity stepper underneath, right-aligned with the price.
+   */
+  const renderChoice = (c: Choice) => {
     const qty = picked[c.key] || 0
     const isSelected = qty > 0
     const blocked = isBlocked(c)
     const showList = c.yourPrice < Number(c.unitPrice)
     return (
-      <div key={c.key} className={compact ? `rounded-md border ${isSelected ? "border-primary-400 bg-primary-50 dark:bg-primary-900/20" : "border-gray-100 dark:border-gray-800"} ${blocked ? "opacity-60" : ""}` : ""}>
+      <div
+        key={c.key}
+        className={`rounded-lg border transition ${
+          isSelected ? "border-primary-500 bg-primary-50 dark:bg-primary-900/20" : "border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600"
+        } ${blocked ? "opacity-50" : ""}`}
+      >
         <button
           type="button"
           onClick={() => toggle(c)}
           disabled={blocked}
-          className={`w-full flex items-start gap-3 text-left disabled:cursor-not-allowed ${compact ? "px-2.5 py-2" : "p-3"}`}
+          className="w-full flex items-center gap-3 px-3 py-2.5 text-left disabled:cursor-not-allowed"
           aria-pressed={isSelected}
         >
-          <div className={`shrink-0 w-5 h-5 ${single ? "rounded-full" : "rounded"} border-2 flex items-center justify-center mt-0.5 ${isSelected ? "border-primary-500 bg-primary-500" : "border-gray-300 dark:border-gray-600"}`}>
+          <span className={`shrink-0 w-5 h-5 ${single ? "rounded-full" : "rounded"} border-2 flex items-center justify-center ${isSelected ? "border-primary-500 bg-primary-500" : "border-gray-300 dark:border-gray-600"}`}>
             {isSelected && <Check size={12} className="text-white" />}
-          </div>
-          {children}
-          <div className="flex-1 min-w-0">
-            <p className={`${compact ? "text-xs" : "text-sm"} font-medium text-gray-900 dark:text-gray-100 line-clamp-2`}>{c.name}</p>
-            <div className="mt-0.5 flex items-baseline gap-2 flex-wrap">
-              <span className="text-sm font-bold text-primary-600 dark:text-primary-400">{formatPrice(c.yourPrice)}</span>
-              {showList && <span className="text-xs text-gray-400 dark:text-gray-500 line-through">{formatPrice(Number(c.unitPrice))}</span>}
-              {group.allowQuantity && <span className="text-[11px] text-gray-500 dark:text-gray-400">/ unit</span>}
-            </div>
-            {c.priceLabel && <p className="text-[11px] text-green-700 dark:text-green-400">{c.priceLabel}</p>}
-            {!c.inStock && <p className="text-[11px] font-medium text-red-600 dark:text-red-400">Out of stock</p>}
-            {c.inStock && c.available != null && c.available <= 10 && <p className="text-[11px] text-amber-600 dark:text-amber-400">Only {c.available} left</p>}
-          </div>
+          </span>
+          <span className="flex-1 min-w-0">
+            <span className="block text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{c.name}</span>
+            {!c.inStock ? (
+              <span className="block text-[11px] font-medium text-red-600 dark:text-red-400">Out of stock</span>
+            ) : c.available != null && c.available <= 10 ? (
+              <span className="block text-[11px] text-amber-600 dark:text-amber-400">Only {c.available} left</span>
+            ) : null}
+            {c.priceLabel && <span className="block text-[11px] text-green-700 dark:text-green-400 truncate">{c.priceLabel}</span>}
+          </span>
+          <span className="shrink-0 text-right leading-tight">
+            <span className="block text-sm font-bold text-gray-900 dark:text-gray-100">{formatPrice(c.yourPrice)}</span>
+            {showList && <span className="block text-[11px] text-gray-400 dark:text-gray-500 line-through">{formatPrice(Number(c.unitPrice))}</span>}
+            {group.allowQuantity && <span className="block text-[10px] text-gray-500 dark:text-gray-400">per unit</span>}
+          </span>
         </button>
 
         {isSelected && group.allowQuantity && (
-          <div className={`flex items-center justify-between gap-2 ${compact ? "px-2.5 pb-2" : "px-3 pb-3 -mt-1"}`}>
-            <span className="text-xs text-gray-600 dark:text-gray-400">Quantity</span>
+          <div className="flex items-center justify-between gap-2 px-3 py-2 border-t border-primary-200/70 dark:border-primary-800/60">
+            <span className="text-xs font-medium text-gray-600 dark:text-gray-400">Quantity</span>
             <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900">
               <button type="button" onClick={() => setQty(c, qty - 1)} disabled={qty <= 1} className="p-1.5 text-gray-600 dark:text-gray-300 disabled:opacity-30" aria-label="Fewer">
                 <Minus size={14} />
@@ -174,7 +191,7 @@ export default function PackageGroupSelector({ group, picked, onChange }: Props)
                 min={1}
                 value={qty}
                 onChange={(e) => setQty(c, Number(e.target.value))}
-                className="w-12 text-center text-sm bg-transparent text-gray-900 dark:text-gray-100 focus:outline-none [appearance:textfield]"
+                className="w-10 text-center text-sm bg-transparent text-gray-900 dark:text-gray-100 focus:outline-none [appearance:textfield]"
                 aria-label={`Quantity of ${c.name}`}
               />
               <button
@@ -194,11 +211,11 @@ export default function PackageGroupSelector({ group, picked, onChange }: Props)
   }
 
   const thumb = (src: string | null | undefined, alt: string) => (
-    <div className="w-12 h-12 bg-gray-100 dark:bg-gray-800 rounded-lg overflow-hidden shrink-0">
+    <div className="w-14 h-14 bg-gray-100 dark:bg-gray-800 rounded-lg overflow-hidden shrink-0">
       {src ? (
-        <Image src={src} alt={alt} width={48} height={48} className="w-full h-full object-cover" />
+        <Image src={src} alt={alt} width={56} height={56} className="w-full h-full object-cover" />
       ) : (
-        <div className="w-full h-full flex items-center justify-center text-gray-300 dark:text-gray-600 text-lg">📦</div>
+        <div className="w-full h-full flex items-center justify-center text-gray-300 dark:text-gray-600 text-xl">📦</div>
       )}
     </div>
   )
@@ -216,7 +233,7 @@ export default function PackageGroupSelector({ group, picked, onChange }: Props)
           )}
           <span className="ml-auto text-xs text-gray-500 dark:text-gray-400">
             {groupRuleText(group)}
-            {!single && <> · {chosenCount}/{max} chosen</>}
+            {!single && !mix && <> · {chosenCount}/{max} chosen</>}
             {group.allowQuantity && units > 0 && <> · {units} unit{units > 1 ? "s" : ""}</>}
           </span>
         </div>
@@ -226,44 +243,34 @@ export default function PackageGroupSelector({ group, picked, onChange }: Props)
       {group.products.length === 0 ? (
         <p className="p-4 text-sm text-gray-500 dark:text-gray-400">No products are available in this group right now.</p>
       ) : (
-        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           {group.products.map((product) => {
             const img = product.thumbnail || product.images?.[0]
             const hasVariants = !!product.variants?.length
-
-            if (!hasVariants) {
-              const c: Choice = { key: product.id, name: product.title, yourPrice: product.yourPrice, unitPrice: product.unitPrice, priceLabel: product.priceLabel, available: product.available, inStock: product.inStock }
-              const isSelected = !!picked[c.key]
-              return (
-                <div
-                  key={product.id}
-                  className={`relative rounded-lg border-2 transition ${
-                    isSelected ? "border-primary-500 bg-primary-50 dark:bg-primary-900/20" : isBlocked(c) ? "border-gray-100 dark:border-gray-800 opacity-60" : "border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600"
-                  }`}
-                >
-                  {renderChoice(c, false, thumb(img, product.title))}
-                </div>
-              )
-            }
-
-            // A product with variants: the card names the product, and each variant is its own choice.
-            const anySelected = product.variants!.some((v) => picked[pickKey(product.id, v.id)])
+            // Every card has the same shape: product picture and name on top, then one row per thing to tick
+            // (the product itself, or each of its variants).
+            const choices: Choice[] = hasVariants
+              ? product.variants!.map((v) => ({ key: pickKey(product.id, v.id), name: v.label || v.sku || "Option", yourPrice: v.yourPrice, unitPrice: v.unitPrice, priceLabel: v.priceLabel, available: v.available, inStock: v.inStock }))
+              : [{ key: product.id, name: picked[product.id] ? "Selected" : "Select", yourPrice: product.yourPrice, unitPrice: product.unitPrice, priceLabel: product.priceLabel, available: product.available, inStock: product.inStock }]
+            const anySelected = choices.some((c) => picked[c.key])
             return (
-              <div key={product.id} className={`rounded-lg border-2 transition p-3 ${anySelected ? "border-primary-500" : "border-gray-200 dark:border-gray-700"}`}>
-                <div className="flex items-start gap-3 mb-2">
+              <div
+                key={product.id}
+                className={`flex flex-col gap-3 rounded-xl border-2 p-3 transition ${anySelected ? "border-primary-500 shadow-sm" : "border-gray-100 dark:border-gray-800"}`}
+              >
+                <div className="flex items-center gap-3">
                   {thumb(img, product.title)}
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-gray-900 dark:text-gray-100 line-clamp-2">{product.title}</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      {product.variants!.length} options{product.variants!.length > 1 ? <> · from <span className="font-semibold text-primary-600 dark:text-primary-400">{formatPrice(product.yourPrice)}</span></> : null}
-                    </p>
+                    <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 line-clamp-2" title={product.title}>{product.title}</p>
+                    {hasVariants && (
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                        {product.variants!.length} option{product.variants!.length === 1 ? "" : "s"}
+                        {product.variants!.length > 1 && <> · from {formatPrice(product.yourPrice)}</>}
+                      </p>
+                    )}
                   </div>
                 </div>
-                <div className="space-y-1.5">
-                  {product.variants!.map((v) =>
-                    renderChoice({ key: pickKey(product.id, v.id), name: v.label || v.sku || "Option", yourPrice: v.yourPrice, unitPrice: v.unitPrice, priceLabel: v.priceLabel, available: v.available, inStock: v.inStock }, true)
-                  )}
-                </div>
+                <div className="space-y-2">{choices.map((c) => renderChoice(c))}</div>
               </div>
             )
           })}

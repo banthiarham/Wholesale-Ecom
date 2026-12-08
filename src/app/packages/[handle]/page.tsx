@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import { useParams } from "next/navigation"
 import Link from "next/link"
-import { ChevronRight, Package, Layers } from "lucide-react"
+import { Layers } from "lucide-react"
 import { formatPrice } from "@/lib/utils"
 import dynamic from "next/dynamic"
 import { groupRuleText, type PackageGroup } from "@/components/storefront/PackageGroupSelector"
@@ -68,89 +68,66 @@ export default function PackageDetailPage() {
   return (
     <div className="min-h-screen bg-gray-50">
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Breadcrumb */}
-        <div className="flex items-center gap-2 text-sm text-gray-500 mb-6">
-          <Link href="/" className="hover:text-primary-600">Home</Link>
-          <ChevronRight size={14} />
-          <Link href="/packages" className="hover:text-primary-600">Packages</Link>
-          <ChevronRight size={14} />
-          <span className="text-gray-900 font-medium truncate">{pkg.title}</span>
+        {/* Top: package picture and what's in it */}
+        <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden grid grid-cols-1 lg:grid-cols-5">
+          <div className="lg:col-span-2 bg-gray-50">
+            {mainImage ? (
+              <img src={mainImage} alt={pkg.title} className="w-full aspect-[4/3] object-contain bg-gray-50" />
+            ) : (
+              <div className="w-full aspect-[4/3] bg-gradient-to-br from-primary-500 to-primary-700 flex items-center justify-center">
+                <Layers size={64} className="text-white/30" />
+              </div>
+            )}
+            {pkg.images && pkg.images.length > 1 && (
+              <div className="flex gap-2 p-3 overflow-x-auto">
+                {pkg.images.map((img, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => setMainImage(img)}
+                    className={`flex-shrink-0 w-16 h-16 rounded-lg border-2 overflow-hidden ${mainImage === img ? "border-primary-600" : "border-transparent"}`}
+                  >
+                    <img src={img} alt={`${pkg.title} ${idx + 1}`} className="w-full h-full object-contain bg-gray-50" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-3 p-6 lg:p-8">
+            <h1 className="text-3xl font-bold text-gray-900">{pkg.title}</h1>
+            {pkg.description && <p className="text-gray-600 mt-3 whitespace-pre-line leading-relaxed">{pkg.description}</p>}
+            {Number(pkg.basePrice) > 0 && (
+              <div className="mt-4 inline-flex items-center gap-2 px-3 py-2 bg-primary-50 rounded-lg">
+                <span className="text-sm text-primary-700">Base configuration price:</span>
+                <span className="text-lg font-bold text-primary-700">{formatPrice(Number(pkg.basePrice))}</span>
+              </div>
+            )}
+
+            <h3 className="text-sm font-semibold text-gray-900 mt-6 mb-3">What you choose ({pkg.groups.length} groups)</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {pkg.groups.map((group) => (
+                <div key={group.id} className="flex items-center justify-between gap-2 px-3 py-2 bg-gray-50 rounded-lg">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-medium text-gray-900 truncate">{group.name}</span>
+                    {group.required && <span className="shrink-0 px-1.5 py-0.5 bg-primary-100 text-primary-700 text-[10px] font-semibold rounded">Required</span>}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-gray-500 shrink-0">
+                    <span>{group.allowQuantity ? "Mix & match" : groupRuleText(group)}</span>
+                    {group.discountType && (
+                      <span className="px-1.5 py-0.5 bg-green-100 text-green-700 font-semibold rounded">
+                        {group.discountType === "PERCENTAGE" ? `${group.discountValue}% off` : `₹${group.discountValue} off`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Left: Images & Info */}
-          <div className="space-y-6">
-            {/* Main image */}
-            <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
-              {mainImage ? (
-                <img src={mainImage} alt={pkg.title} className="w-full h-96 object-cover" />
-              ) : (
-                <div className="w-full h-96 bg-gradient-to-br from-primary-500 to-primary-700 flex items-center justify-center">
-                  <Layers size={64} className="text-white/30" />
-                </div>
-              )}
-              {pkg.images && pkg.images.length > 1 && (
-                <div className="flex gap-2 p-4 overflow-x-auto">
-                  {pkg.images.map((img, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => setMainImage(img)}
-                      className={`flex-shrink-0 w-20 h-20 rounded-lg border-2 overflow-hidden ${mainImage === img ? "border-primary-600" : "border-transparent"}`}
-                    >
-                      <img src={img} alt={`${pkg.title} ${idx + 1}`} className="w-full h-full object-cover" />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Package details card */}
-            <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-6">
-              <h1 className="text-3xl font-bold text-gray-900">{pkg.title}</h1>
-              {pkg.description && (
-                <p className="text-gray-600 mt-3 whitespace-pre-line leading-relaxed">{pkg.description}</p>
-              )}
-
-              {/* Component groups summary */}
-              <div className="mt-6">
-                <h3 className="text-sm font-semibold text-gray-900 mb-3">Component Groups</h3>
-                <div className="space-y-2">
-                  {pkg.groups.map((group) => (
-                    <div key={group.id} className="flex items-center justify-between px-3 py-2 bg-gray-50 rounded-lg">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-gray-900">{group.name}</span>
-                        {group.required && (
-                          <span className="px-1.5 py-0.5 bg-primary-100 text-primary-700 text-[10px] font-semibold rounded">
-                            Required
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 text-xs text-gray-500">
-                        <span>{groupRuleText(group)}</span>
-                        {group.discountType && (
-                          <span className="px-1.5 py-0.5 bg-green-100 text-green-700 font-semibold rounded">
-                            {group.discountType === "PERCENTAGE" ? `${group.discountValue}% off` : `₹${group.discountValue} off`}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {Number(pkg.basePrice) > 0 && (
-                <div className="mt-4 flex items-center gap-2 px-3 py-2 bg-primary-50 rounded-lg">
-                  <span className="text-sm text-primary-700">Base configuration price:</span>
-                  <span className="text-lg font-bold text-primary-700">{formatPrice(Number(pkg.basePrice))}</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right: Configurator */}
-          <div>
-            <PackageConfigurator pkg={{ ...pkg, basePrice: Number(pkg.basePrice) }} />
-          </div>
+        {/* Choices, then the summary at the end */}
+        <div className="mt-8">
+          <PackageConfigurator pkg={{ ...pkg, basePrice: Number(pkg.basePrice) }} />
         </div>
       </main>
     </div>

@@ -910,7 +910,7 @@ export class OrdersService {
     };
   }
 
-  async adminCreateOrder(adminId: string, dto: AdminCreateOrderDto) {
+  async adminCreateOrder(adminId: string, dto: AdminCreateOrderDto, opts: { paymentProvider?: string } = {}) {
     const user = await this.prisma.user.findUnique({ where: { id: dto.userId } });
     if (!user) throw new NotFoundException('Customer not found');
 
@@ -941,7 +941,7 @@ export class OrdersService {
         invoiceNumber: dto.invoiceNumber?.trim() || null,
         items: { create: rows.map(({ id: _id, ...r }) => r) },
         // Every order carries a payment record so its status can be tracked and changed; admin-made orders start as Cash on Delivery.
-        payment: { create: { provider: 'COD', amount: amounts.totalAmount, status: PaymentStatus.PENDING } },
+        payment: { create: { provider: opts.paymentProvider || 'COD', amount: amounts.totalAmount, status: PaymentStatus.PENDING } },
       },
     });
 

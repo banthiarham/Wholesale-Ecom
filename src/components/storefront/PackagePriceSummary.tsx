@@ -35,10 +35,15 @@ interface Props {
   /** Hide the line-by-line breakdown (just the totals), with a toggle to show it. */
   collapsed?: boolean
   onToggle?: () => void
+  /** "lines": only the picked items; "totals": only the totals; default both. */
+  part?: "lines" | "totals"
 }
 
 /** The package's price for this buyer, exactly as the cart will charge it. */
-export default function PackagePriceSummary({ breakdown, loading, hint, collapsed, onToggle }: Props) {
+export default function PackagePriceSummary({ breakdown, loading, hint, collapsed, onToggle, part }: Props) {
+  if (!breakdown && part === "totals") {
+    return <div className="text-sm text-gray-500 dark:text-gray-400">{loading ? "Working out your price..." : "The total shows once every required part is chosen."}</div>
+  }
   if (!breakdown) {
     return (
       <div className="text-center text-sm text-gray-500 dark:text-gray-400">
@@ -56,13 +61,14 @@ export default function PackagePriceSummary({ breakdown, loading, hint, collapse
 
   return (
     <div className={`space-y-2 ${loading ? "opacity-60" : ""}`}>
+      {part !== "totals" && <>
       {onToggle && (
         <button type="button" onClick={onToggle} className="w-full flex items-center justify-between text-xs font-semibold text-primary-600 dark:text-primary-400 hover:underline">
           <span>{collapsed ? `Show price breakdown (${b.components.length} item${b.components.length === 1 ? "" : "s"})` : "Hide price breakdown"}</span>
           <span aria-hidden>{collapsed ? "▾" : "▴"}</span>
         </button>
       )}
-      {!collapsed && <div className="space-y-2 max-h-[40vh] overflow-y-auto pr-1">
+      {!collapsed && <div className={`space-y-2 ${part === "lines" ? "" : "max-h-[40vh] overflow-y-auto pr-1"}`}>
       {b.basePrice > 0 && (
         <div className="flex justify-between text-sm">
           <span className="text-gray-600 dark:text-gray-400">Base configuration</span>
@@ -102,8 +108,9 @@ export default function PackagePriceSummary({ breakdown, loading, hint, collapse
         </div>
       )}
       </div>}
+      </>}
 
-      <div className="pt-3 border-t border-gray-200 dark:border-gray-700 space-y-1">
+      {part !== "lines" && <div className={`space-y-1 ${part === "totals" ? "" : "pt-3 border-t border-gray-200 dark:border-gray-700"}`}>
         <div className="flex justify-between items-center">
           <span className="font-bold text-gray-900 dark:text-gray-100">{b.packageQuantity > 1 ? "Price per package" : "Package Total"}</span>
           <span className={`font-bold ${b.packageQuantity > 1 ? "text-gray-900 dark:text-gray-100" : "text-xl text-primary-600 dark:text-primary-400"}`}>{formatPrice(b.subtotal)}</span>
@@ -120,7 +127,7 @@ export default function PackagePriceSummary({ breakdown, loading, hint, collapse
           </p>
         )}
         <p className="text-[11px] text-gray-400 text-right">GST and shipping are added at checkout</p>
-      </div>
+      </div>}
     </div>
   )
 }

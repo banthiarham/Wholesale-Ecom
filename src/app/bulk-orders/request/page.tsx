@@ -100,7 +100,7 @@ export default function BulkOrderRequestPage() {
           </p>
           <div className="flex flex-col gap-2">
             {user && (
-              <Link href="/bulk-orders/my-requests" className="btn-primary justify-center">
+              <Link href="/bulk-orders" className="btn-primary justify-center">
                 View My Requests
               </Link>
             )}

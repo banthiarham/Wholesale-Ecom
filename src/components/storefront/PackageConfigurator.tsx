@@ -32,10 +32,14 @@ function groupProblem(g: PackageGroup, picked: Record<string, number> = {}): str
   const count = Object.keys(picked).length
   const min = Math.max(1, g.minSelect || 1)
   const max = Math.max(min, g.maxSelect || 1)
-  if (count === 0) return g.required ? `Choose ${min > 1 ? `${min} products` : "a product"} for ${g.name}` : null
-  if (count < min) return `Choose at least ${min} products for ${g.name}`
-  if (count > max) return `Choose at most ${max} products for ${g.name}`
   const units = Object.values(picked).reduce((a, b) => a + b, 0)
+  if (count === 0) return g.required ? `Choose ${min > 1 ? `${min} ${g.allowQuantity ? "units" : "products"}` : "a product"} for ${g.name}` : null
+  if (g.allowQuantity) {
+    if (units < min) return `Choose at least ${min} units for ${g.name}`
+  } else {
+    if (count < min) return `Choose at least ${min} products for ${g.name}`
+    if (count > max) return `Choose at most ${max} products for ${g.name}`
+  }
   if (g.maxQuantity && units > g.maxQuantity) return `At most ${g.maxQuantity} units in ${g.name}`
   return null
 }
@@ -47,8 +51,6 @@ export default function PackageConfigurator({ pkg }: Props) {
   const [pricing, setPricing] = useState(false)
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState("")
-  // Big packages (many parts) start with the breakdown folded, so the sticky price box doesn't cover the page.
-  const [showBreakdown, setShowBreakdown] = useState(pkg.groups.length <= 3)
   const { openCartDrawer } = useCartDrawer()
 
   // Start from the admin's default product (or the only product) in each group.
@@ -117,20 +119,19 @@ export default function PackageConfigurator({ pkg }: Props) {
 
   const ready = !problem && !!breakdown && !pricing && !error
 
+  const chosenGroups = pkg.groups.filter((g) => Object.keys(picks[g.id] || {}).length > 0).length
+
   return (
     <div className="space-y-6">
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 shadow-sm p-6">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">{pkg.title}</h1>
-        {pkg.description && <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">{pkg.description}</p>}
-        {Number(pkg.basePrice) > 0 && (
-          <div className="mt-3 flex items-center gap-2">
-            <span className="text-sm text-gray-500 dark:text-gray-400">Base configuration:</span>
-            <span className="text-lg font-bold text-gray-900 dark:text-gray-100">{formatPrice(Number(pkg.basePrice))}</span>
-          </div>
-        )}
+      <div className="flex items-end justify-between gap-4 flex-wrap">
+        <div>
+          <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100">Choose your components</h2>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Pick a product (and its option) in each group. Your package and its price are summed up at the bottom.</p>
+        </div>
+        <span className="text-sm text-gray-500 dark:text-gray-400">{chosenGroups} of {pkg.groups.length} groups chosen</span>
       </div>
 
-      <div className="space-y-4">
+      <div className="space-y-5">
         {pkg.groups.map((group) => (
           <PackageGroupSelector
             key={group.id}
@@ -141,34 +142,46 @@ export default function PackageConfigurator({ pkg }: Props) {
         ))}
       </div>
 
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 shadow-sm p-6 sticky bottom-4">
-        <div className="flex items-center justify-between mb-4">
-          <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Number of packages</span>
-          <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg">
-            <button type="button" onClick={() => setPacks((n) => Math.max(1, n - 1))} disabled={packs <= 1} className="p-2 text-gray-600 dark:text-gray-300 disabled:opacity-30" aria-label="Fewer packages"><Minus size={14} /></button>
-            <input type="number" min={1} value={packs} onChange={(e) => setPacks(Math.max(1, Math.floor(Number(e.target.value) || 1)))} className="w-14 text-center text-sm bg-transparent text-gray-900 dark:text-gray-100 focus:outline-none [appearance:textfield]" aria-label="Number of packages" />
-            <button type="button" onClick={() => setPacks((n) => n + 1)} className="p-2 text-gray-600 dark:text-gray-300" aria-label="More packages"><Plus size={14} /></button>
+      {/* Your package: what's picked, the price, and add to cart. At the end of the page, never over the products. */}
+      <div id="your-package" className="bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 shadow-sm p-6">
+        <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-4">Your package</h2>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
+          <div className="lg:col-span-2">
+            <PackagePriceSummary part="lines" breakdown={breakdown} loading={pricing} hint={problem || undefined} />
+          </div>
+
+          <div className="space-y-4 lg:border-l lg:border-gray-100 lg:dark:border-gray-800 lg:pl-8">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Number of packages</span>
+              <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg">
+                <button type="button" onClick={() => setPacks((n) => Math.max(1, n - 1))} disabled={packs <= 1} className="p-2 text-gray-600 dark:text-gray-300 disabled:opacity-30" aria-label="Fewer packages"><Minus size={14} /></button>
+                <input type="number" min={1} value={packs} onChange={(e) => setPacks(Math.max(1, Math.floor(Number(e.target.value) || 1)))} className="w-12 text-center text-sm bg-transparent text-gray-900 dark:text-gray-100 focus:outline-none [appearance:textfield]" aria-label="Number of packages" />
+                <button type="button" onClick={() => setPacks((n) => n + 1)} className="p-2 text-gray-600 dark:text-gray-300" aria-label="More packages"><Plus size={14} /></button>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-gray-100 dark:border-gray-800">
+              <PackagePriceSummary part="totals" breakdown={breakdown} loading={pricing} />
+            </div>
+
+            {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+
+            <button
+              onClick={handleAddToCart}
+              disabled={!ready || adding}
+              className={`w-full flex items-center justify-center gap-2 px-6 py-3 rounded-lg font-semibold transition text-sm ${
+                ready && !adding ? "bg-primary-600 text-white hover:bg-primary-700" : "bg-gray-300 dark:bg-gray-700 text-gray-500 dark:text-gray-400 cursor-not-allowed"
+              }`}
+            >
+              {adding ? (
+                <>
+                  <span className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
+                  Adding...
+                </>
+              ) : problem ? problem : packs > 1 ? `Add ${packs} Packages to Cart` : "Add Package to Cart"}
+            </button>
           </div>
         </div>
-
-        <PackagePriceSummary breakdown={breakdown} loading={pricing} hint={problem || undefined} collapsed={!showBreakdown} onToggle={() => setShowBreakdown((s) => !s)} />
-
-        {error && <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
-
-        <button
-          onClick={handleAddToCart}
-          disabled={!ready || adding}
-          className={`mt-4 w-full flex items-center justify-center gap-2 px-6 py-3 rounded-lg font-semibold transition text-sm ${
-            ready && !adding ? "bg-primary-600 text-white hover:bg-primary-700" : "bg-gray-300 dark:bg-gray-700 text-gray-500 dark:text-gray-400 cursor-not-allowed"
-          }`}
-        >
-          {adding ? (
-            <>
-              <span className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
-              Adding...
-            </>
-          ) : problem ? problem : packs > 1 ? `Add ${packs} Packages to Cart` : "Add Package to Cart"}
-        </button>
       </div>
     </div>
   )

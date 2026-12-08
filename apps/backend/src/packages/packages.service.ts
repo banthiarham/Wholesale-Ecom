@@ -22,8 +22,8 @@ export class PackagesService {
     for (const g of groups) {
       const min = g.minSelect ?? 1;
       const max = g.maxSelect ?? 1;
-      if (min > max) throw new BadRequestException(`"${g.name || 'Group'}": minimum products (${min}) cannot be more than maximum (${max})`);
-      if (g.maxQuantity != null && g.maxQuantity < min) throw new BadRequestException(`"${g.name || 'Group'}": maximum units (${g.maxQuantity}) cannot be less than the minimum products (${min})`);
+      if (!g.allowQuantity && min > max) throw new BadRequestException(`"${g.name || 'Group'}": minimum products (${min}) cannot be more than maximum (${max})`);
+      if (g.maxQuantity != null && g.maxQuantity < min) throw new BadRequestException(`"${g.name || 'Group'}": maximum units (${g.maxQuantity}) cannot be less than the minimum (${min})`);
     }
   }
 
@@ -362,13 +362,18 @@ export class PackagesService {
       const minSel = Math.max(1, group.minSelect || 1);
       const maxSel = Math.max(minSel, group.maxSelect || 1);
 
+      const units = [...picked.values()].reduce((a, b) => a + b, 0);
       if (picked.size === 0) {
-        if (group.required) throw new BadRequestException(`Please choose ${minSel > 1 ? `at least ${minSel} products` : 'a product'} for "${group.name}"`);
+        if (group.required) throw new BadRequestException(`Please choose ${minSel > 1 ? `at least ${minSel} ${allowQty ? 'units' : 'products'}` : 'a product'} for "${group.name}"`);
         continue;
       }
-      if (picked.size < minSel) throw new BadRequestException(`Please choose at least ${minSel} products for "${group.name}"`);
-      if (picked.size > maxSel) throw new BadRequestException(`You can choose at most ${maxSel} product${maxSel > 1 ? 's' : ''} for "${group.name}"`);
-      const units = [...picked.values()].reduce((a, b) => a + b, 0);
+      if (allowQty) {
+        // Quantity groups are a free mix: any products and any of their options, limited only by units.
+        if (units < minSel) throw new BadRequestException(`Please choose at least ${minSel} units for "${group.name}"`);
+      } else {
+        if (picked.size < minSel) throw new BadRequestException(`Please choose at least ${minSel} products for "${group.name}"`);
+        if (picked.size > maxSel) throw new BadRequestException(`You can choose at most ${maxSel} product${maxSel > 1 ? 's' : ''} for "${group.name}"`);
+      }
       if (!allowQty && [...picked.values()].some((q) => q > 1)) throw new BadRequestException(`"${group.name}" doesn't allow choosing quantities`);
       if (maxQty != null && units > maxQty) throw new BadRequestException(`You can choose at most ${maxQty} units in "${group.name}"`);
 

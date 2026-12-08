@@ -164,7 +164,7 @@ export default function Header() {
           ? [{ href: "/admin", label: "Admin", icon: Settings }]
           : []),
         { href: "/orders", label: t("nav.orders"), icon: ShoppingBag, permission: "read:orders" },
-        { href: "/bulk-orders/my-requests", label: "Bulk Quote Requests", icon: PackageOpen },
+        { href: "/bulk-orders", label: "My Bulk Requests", icon: PackageOpen },
         { href: "/wishlist", label: "Wishlist", icon: Heart },
         { href: "/account/profile", label: "My Profile", icon: User },
         { href: "/account/role-request", label: "Role & Access", icon: Shield },
@@ -351,7 +351,7 @@ export default function Header() {
       <div className="hidden lg:block bg-white border-b border-gray-100">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <nav className="flex items-center gap-0.5">
-            {[...navLinks, ...userLinks.slice(0, 2)].map((link) => (
+            {[...navLinks, ...userLinks.slice(0, 2).filter((l) => !navLinks.some((n) => n.href === l.href))].map((link) => (
               <Link
                 key={link.href}
                 href={link.href}
@@ -436,7 +436,7 @@ export default function Header() {
 
       {/* Breadcrumb bar */}
       {breadcrumbItems.length > 1 && (
-        <div className="border-t border-gray-100 bg-gray-50/60">
+        <div className="border-t border-gray-100 bg-gray-50">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center gap-1.5 text-sm overflow-x-auto">
             {breadcrumbItems.map((item, i) => {
               const isLast = i === breadcrumbItems.length - 1

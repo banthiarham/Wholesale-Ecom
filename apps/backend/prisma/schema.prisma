@@ -537,6 +537,8 @@ model Order {
   rmaTickets       RmaTicket[]
   deliveryTracking DeliveryTracking?
   shipmentSyncLogs ShipmentSyncLog[]
+  /// The bulk request this order was created from (when it was accepted).
+  bulkOrder        BulkOrder?
 
   @@index([userId])
   @@index([status])
@@ -588,6 +590,17 @@ model BulkOrder {
   expectedDeliveryDate DateTime
   message              String
   attachmentUrl        String?
+
+  /// Structured lines that become the order: [{ productId, variantId, quantity, unitPrice, title, variantLabel, sku, lineTotal }].
+  items           Json?
+  /// Same shape as an order's addresses (fullName, phone, email, street, apartment, landmark, city, state, zip, country).
+  shippingAddress Json?
+  billingAddress  Json?
+  /// How the customer wants to pay once accepted: COD | BANK_TRANSFER | UPI.
+  paymentMethod   String?
+  /// The order created when the request was accepted.
+  orderId         String?  @unique
+  order           Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
