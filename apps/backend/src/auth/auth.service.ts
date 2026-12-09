@@ -378,7 +378,8 @@ export class AuthService {
   }
 
   async validateUser(email: string, password: string): Promise<User | null> {
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    // Emails are case-insensitive: "Admin@X.com" and "admin@x.com" are the same account.
+    const user = await this.prisma.user.findFirst({ where: { email: { equals: email.trim(), mode: 'insensitive' } } });
 
     if (!user || !user.password) {
       return null;
@@ -392,6 +393,9 @@ export class AuthService {
     // Block suspended users from logging in
     if (user.status === UserStatus.SUSPENDED) {
       throw new UnauthorizedException('Your account has been suspended. Please contact support.');
+    }
+    if (user.status === UserStatus.INACTIVE) {
+      throw new UnauthorizedException('Your account is inactive. Please contact support.');
     }
 
     return user;
@@ -411,6 +415,10 @@ export class AuthService {
     }
 
     if (!user) return null;
+
+    // A suspended / deactivated account loses access immediately, not only at its next login:
+    // tokens issued earlier stop working too.
+    if (user.status === UserStatus.SUSPENDED || user.status === UserStatus.INACTIVE) return null;
 
     // Add effective role name for guard checks (dynamic role takes precedence, then enum role)
     (user as any).effectiveRole = user.roleRel?.name || user.role;

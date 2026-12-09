@@ -78,7 +78,9 @@ export default function AdminOrdersPage() {
         (o) =>
           o.orderNumber.toLowerCase().includes(q) ||
           o.user?.email?.toLowerCase().includes(q) ||
-          o.user?.firstName?.toLowerCase().includes(q)
+          o.user?.firstName?.toLowerCase().includes(q) ||
+          o.user?.lastName?.toLowerCase().includes(q) ||
+          `${o.user?.firstName ?? ""} ${o.user?.lastName ?? ""}`.toLowerCase().includes(q)
       )
     }
     const statusSel = ofilters.status as string[]
@@ -176,7 +178,7 @@ export default function AdminOrdersPage() {
                 {filtered.map((o) => (
                   <tr key={o.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
                     <td className="px-4 py-3 font-medium text-gray-900 dark:text-gray-100">
-                      <Link href={`/admin/orders/${o.id}`} className="hover:text-primary-600 dark:hover:text-primary-400">#{o.orderNumber}</Link>
+                      <Link href={`/admin/orders/${o.id}`} className="hover:text-primary-600 dark:hover:text-primary-400">#{o.orderNumber.slice(0, 8).toUpperCase()}</Link>
                       <p className="text-xs text-gray-500 dark:text-gray-400 font-normal">{o.user ? `${o.user.firstName} ${o.user.lastName}` : "Guest"}</p>
                     </td>
                     <td className="px-4 py-3">{statusBadge(o.status)}</td>

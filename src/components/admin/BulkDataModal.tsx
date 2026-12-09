@@ -31,6 +31,7 @@ const COPY = {
       "Leave a cell empty to keep the current value; type - to clear compare-at price, tier prices or a role price.",
       "Categories, tags and images are separated with |. Tier prices look like 10:95|50:90 (quantity:price).",
       "Each role has two columns: Role Price: <role> and Role Quantity: <role> (the minimum quantity for that price). Type - in the price to remove it.",
+      "Products with variants have one extra row per variant (it has a Variant SKU): change Variant Price, Variant Stock or Variant Active (TRUE/FALSE) there. Other columns on those rows are ignored.",
     ],
   },
   users: {

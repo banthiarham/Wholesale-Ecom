@@ -31,7 +31,7 @@ interface RelatedProduct {
   id: string; title: string; handle: string; thumbnail: string | null; unitPrice: string; compareAtPrice: string | null; moq: number; rating: number; tierPrices: TierPrice[]
 }
 interface Product {
-  id: string; title: string; handle: string; description: string | null; sku: string | null; moq: number;
+  id: string; title: string; handle: string; description: string | null; sku: string | null; hsnCode?: string | null; moq: number;
   unitPrice: number; compareAtPrice: number | null; inventoryQuantity: number; thumbnail: string | null;
   images: string[]; vendorName: string | null; vendorId: string | null; rating: number; reviewCount: number; tags: string[];
   category: { id: string; name: string; handle: string } | null;
@@ -73,12 +73,6 @@ export default function ProductDetailPage() {
   }
   const [related, setRelated] = useState<RelatedProduct[]>([])
   const [loading, setLoading] = useState(true)
-  // Shared stepper (same one Cart/Mini Cart use): defaults to MOQ, steps by exactly 1,
-  // and disables the minus button only once quantity has hit the MOQ floor.
-  const { qty, increment, decrement, setTyped, flush, atMin } = useQuantityStepper(
-    product?.id, product?.moq ?? 1, product?.moq ?? 1, product?.inventoryQuantity ?? 1
-  )
-  const quantity = qty
   const [adding, setAdding] = useState(false)
   const [added, setAdded] = useState(false)
   const [relatedAddingId, setRelatedAddingId] = useState<string | null>(null)
@@ -98,6 +92,14 @@ export default function ProductDetailPage() {
   const [pricingQty, setPricingQty] = useState<number | null>(null)
   const [pricingProductId, setPricingProductId] = useState<string | null>(null)
   const [discounts, setDiscounts] = useState<SeasonalDiscount[]>([])
+  // The buyer's role can have its own minimum order quantity (Role Pricing); it replaces the product's MOQ.
+  const baseMoq = pricing?.roleMoq ?? product?.moq ?? 1
+  // Shared stepper (same one Cart/Mini Cart use): defaults to MOQ, steps by exactly 1,
+  // and disables the minus button only once quantity has hit the MOQ floor.
+  const { qty, increment, decrement, setTyped, flush, atMin } = useQuantityStepper(
+    `${product?.id}:${baseMoq}`, baseMoq, baseMoq, product?.inventoryQuantity ?? 1
+  )
+  const quantity = qty
   const [paymentOffers, setPaymentOffers] = useState<PaymentOffer[]>([])
   const [showOffersModal, setShowOffersModal] = useState(false)
   const [packageData, setPackageData] = useState<any>(null)
@@ -159,7 +161,9 @@ export default function ProductDetailPage() {
       const qs = new URLSearchParams({ productId: product.id, quantity: String(quantity) })
       if (inCartQty > 0) qs.set("inCart", String(inCartQty))
       if (offerChoice) qs.set("choice", offerChoice)
-      fetch(`/api/rules/product-offers?${qs.toString()}`)
+      // Signed in: offers meant only for the buyer's role are included.
+      const tok = localStorage.getItem("token")
+      fetch(`/api/rules/product-offers?${qs.toString()}`, { headers: tok ? { Authorization: `Bearer ${tok}` } : {} })
         .then((r) => (r.ok ? r.json() : { offers: [], appliedId: null }))
         .then((d) => {
           if (cancelled) return
@@ -204,9 +208,13 @@ export default function ProductDetailPage() {
 
           const packageTemplateId = data.product.metadata?.packageTemplateId || data.product.metadata?.package_template_id
           if (packageTemplateId) {
+            // The storefront version: every product each group offers, at this buyer's own price.
+            const tok = localStorage.getItem("token")
             fetch(`/api/packages/${packageTemplateId}/detail`)
               .then((r) => r.json())
-              .then((pkgRes) => { if (pkgRes.id || pkgRes.package) setPackageData(pkgRes.id ? pkgRes : pkgRes.package) })
+              .then((d) => { const h = (d.package || d)?.handle; if (!h) throw new Error("no package"); return fetch(`/api/packages/${h}`, { headers: tok ? { Authorization: `Bearer ${tok}` } : {} }) })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((pkgRes) => setPackageData(pkgRes?.package || null))
               .catch(() => setPackageData(null))
           }
         }
@@ -444,7 +452,7 @@ export default function ProductDetailPage() {
     aggregateRating: product.reviewCount > 0 ? { "@type": "AggregateRating", ratingValue: product.rating, reviewCount: product.reviewCount } : undefined,
   } : null
 
-  const effectiveMinQty = minQtyRule ? Math.max(product.moq, minQtyRule.minQty) : product.moq
+  const effectiveMinQty = minQtyRule ? Math.max(baseMoq, minQtyRule.minQty) : baseMoq
   const effectiveMaxQty = maxQtyRule ? Math.min(product.inventoryQuantity, maxQtyRule.maxQty) : product.inventoryQuantity
 
   // Collect all offer/rule sections for collapsible area
@@ -483,7 +491,7 @@ export default function ProductDetailPage() {
     : []
   const detailRows: { icon: any; label: string; value: React.ReactNode }[] = [
     ...(product.category ? [{ icon: Layers, label: "Category", value: <Link href={`/categories/${product.category.handle}`} className="hover:text-primary-600 hover:underline">{product.category.name}</Link> }] : []),
-    { icon: Package, label: "Min. Order Qty", value: `${roleHeadline?.roleMinQty ?? product.moq} units` },
+    { icon: Package, label: "Min. Order Qty", value: `${baseMoq} units` },
     { icon: Truck, label: "Availability", value: <span className={isOutOfStock ? "text-red-600" : "text-green-600"}>{isOutOfStock ? "Out of stock" : `${product.inventoryQuantity} units in stock`}</span> },
     ...(gstRate > 0 ? [{ icon: Receipt, label: "GST", value: <>{Number(gstRate.toFixed(2))}% <span className="font-normal text-gray-500">(Included in price)</span></> }] : []),
     ...metaSpecs.map(([label, value]) => ({ icon: ShieldCheck, label, value })),
@@ -765,7 +773,7 @@ export default function ProductDetailPage() {
 
                 {/* Package Configurator or Add to Cart */}
                 {packageData ? (
-                  <PackageConfigurator pkg={packageData} userId={user?.id} />
+                  <PackageConfigurator pkg={packageData} />
                 ) : (
                   <>
                     <div className="flex items-center gap-2">
@@ -773,7 +781,7 @@ export default function ProductDetailPage() {
                         <button
                           onClick={decrement}
                           disabled={atMin}
-                          title={atMin ? `Minimum order quantity is ${product.moq}` : undefined}
+                          title={atMin ? `Minimum order quantity is ${baseMoq}` : undefined}
                           className="px-2.5 py-2 hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                         ><Minus size={14} /></button>
                         <input
@@ -904,9 +912,10 @@ export default function ProductDetailPage() {
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-[13px]">
                   {[
                     ...(product.sku ? [["SKU", product.sku] as [string, string]] : []),
+                    ...(product.hsnCode ? [["HSN code", product.hsnCode] as [string, string]] : []),
                     ...(product.category ? [["Category", product.category.name] as [string, string]] : []),
                     ...(product.vendorName ? [["Seller", product.vendorName] as [string, string]] : []),
-                    ["Min. order quantity", `${roleHeadline?.roleMinQty ?? product.moq} units`] as [string, string],
+                    ["Min. order quantity", `${baseMoq} units`] as [string, string],
                     ["Stock", isOutOfStock ? "Out of stock" : `${product.inventoryQuantity} units`] as [string, string],
                     ...(gstRate > 0 ? [["GST", `${Number(gstRate.toFixed(2))}% (included in price)`] as [string, string]] : []),
                     ...metaSpecs,

@@ -4,6 +4,7 @@ import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
 import { AppModule } from './app.module';
+import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
@@ -16,11 +17,23 @@ async function bootstrap() {
     // strict consumers (e.g. Next.js Image Optimization in production) can fail
     // to treat these as images even though the bytes on disk are fine.
     setHeaders: (res, filePath) => {
+      // Uploaded files are only ever images/PDFs: never let a browser sniff them into something executable.
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       if (filePath.toLowerCase().endsWith('.avif')) {
         res.setHeader('Content-Type', 'image/avif');
       }
     },
   });
+
+  // Don't advertise the framework, and add the basic hardening headers to every API response.
+  app.disable('x-powered-by');
+  app.use((_req: any, res: any, next: () => void) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+  app.useGlobalFilters(new PrismaExceptionFilter());
 
   app.setGlobalPrefix('api/v1');
   app.enableCors({

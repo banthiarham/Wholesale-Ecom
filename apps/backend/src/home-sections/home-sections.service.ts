@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateHomeSectionDto } from './dto/create-home-section.dto';
 import { UpdateHomeSectionDto } from './dto/update-home-section.dto';
@@ -23,10 +23,12 @@ export class HomeSectionsService {
   }
 
   async findOne(id: string) {
-    return this.prisma.homeSection.findUnique({
+    const s = await this.prisma.homeSection.findUnique({
       where: { id },
       include: { category: { select: { id: true, name: true, handle: true, image: true } } },
     });
+    if (!s) throw new NotFoundException('Section not found');
+    return s;
   }
 
   async create(dto: CreateHomeSectionDto) {
@@ -57,6 +59,9 @@ export class HomeSectionsService {
   }
 
   async reorder(ids: string[]) {
+    if (!Array.isArray(ids) || ids.length === 0 || ids.some((x) => typeof x !== 'string')) {
+      throw new BadRequestException('ids must be a non-empty list of section ids');
+    }
     return this.prisma.$transaction(
       ids.map((id, index) =>
         this.prisma.homeSection.update({

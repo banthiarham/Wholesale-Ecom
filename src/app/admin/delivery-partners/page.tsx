@@ -123,7 +123,7 @@ export default function AdminDeliveryPartnersPage() {
       return
     }
     setCredFieldsLoading(true)
-    fetch(`/api/delivery-partners/credential-fields/${code}`)
+    fetch(`/api/delivery-partners/credential-fields/${code}`, { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } })
       .then((r) => r.json())
       .then((data) => setCredFieldDefs(Array.isArray(data?.credentialFields) ? data.credentialFields : []))
       .catch(() => setCredFieldDefs([]))

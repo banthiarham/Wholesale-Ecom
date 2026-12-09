@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class CreateReviewDto {
   @IsString()
@@ -11,9 +11,11 @@ export class CreateReviewDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(150)
   title?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(3000)
   body?: string;
 }

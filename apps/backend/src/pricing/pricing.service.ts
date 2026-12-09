@@ -5,6 +5,22 @@ import { PrismaService } from '../prisma/prisma.service';
 export class PricingService {
   constructor(private prisma: PrismaService) {}
 
+  /**
+   * The minimum order quantity a buyer's role has for a product, or null when there is none.
+   * A role's first (lowest-quantity) price row is its base price + minimum order quantity; the rows
+   * above it are quantity tiers. It replaces the product's own MOQ for that role's users.
+   */
+  async getRoleMoq(productId: string, userId?: string): Promise<number | null> {
+    if (!userId) return null;
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { roleId: true } });
+    if (!user?.roleId) return null;
+    const base = await this.prisma.rolePrice.findFirst({
+      where: { productId, roleId: user.roleId, isActive: true },
+      orderBy: { minQty: 'asc' },
+    });
+    return base && base.minQty > 1 ? base.minQty : null;
+  }
+
   async calculateEffectivePrice(
     productId: string,
     quantity: number,
@@ -23,6 +39,8 @@ export class PricingService {
     roleMinQty: number | null;
     /** false while the buyer is below roleMinQty, i.e. finalPrice is still the retail price. */
     roleQtyReached: boolean;
+    /** The role's minimum order quantity for this product (replaces the product MOQ), or null. */
+    roleMoq: number | null;
     contractPrice: number | null;
     /** The buyer's contract price to *display* (even below its min quantity) and that min quantity. */
     contractDisplayPrice: number | null;
@@ -79,6 +97,7 @@ export class PricingService {
     let roleDisplayPrice: number | null = null;
     let roleMinQty: number | null = null;
     let roleQtyReached = false;
+    let roleMoq: number | null = null;
     let loggedInRole: string | null = null;
     if (userId) {
       const user = await this.prisma.user.findUnique({
@@ -92,6 +111,8 @@ export class PricingService {
           orderBy: { minQty: 'asc' },
         });
         roleTiers = roleTierRecords.map((rt) => ({ minQty: rt.minQty, price: scaled(Number(rt.price)) }));
+        const baseRow = roleTierRecords[0];
+        if (baseRow && baseRow.minQty > 1) roleMoq = baseRow.minQty;
         const applicableRoleTier = [...roleTierRecords]
           .sort((a, b) => b.minQty - a.minQty)
           .find((rt) => quantity >= rt.minQty);
@@ -220,6 +241,7 @@ export class PricingService {
       roleDisplayPrice,
       roleMinQty,
       roleQtyReached,
+      roleMoq,
       contractPrice,
       contractDisplayPrice,
       contractMinQty,

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma, ProductStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { readUploadedWorkbook } from '../common/bulk-csv';
 import { ARCHIVED_VARIANT_PREFIX, LIVE_VARIANTS_WHERE, syncProductFromVariants } from './variant-sync';
 
 const MAX_OPTIONS = 5;
@@ -190,7 +191,25 @@ export class ProductsService {
     variants: { where: LIVE_VARIANTS_WHERE, orderBy: { position: 'asc' as const } },
   };
 
+  /** Rejects values that can never be right for a product (negative price/stock, MOQ < 1, a handle that isn't URL-safe). */
+  private assertProductInput(d: any, isUpdate: boolean) {
+    const bad = (m: string) => { throw new BadRequestException(m); };
+    const num = (v: any) => (v === '' || v === null || v === undefined ? undefined : Number(v));
+    const price = num(d.unitPrice);
+    if (price !== undefined && (!Number.isFinite(price) || price < 0 || price >= 1e10)) bad('Price must be 0 or more.');
+    const cmp = num(d.compareAtPrice);
+    if (cmp !== undefined && (!Number.isFinite(cmp) || cmp < 0 || cmp >= 1e10)) bad('Compare-at price must be 0 or more.');
+    const stock = num(d.inventoryQuantity);
+    if (stock !== undefined && (!Number.isInteger(stock) || stock < 0 || stock > 1e9)) bad('Stock must be a whole number of 0 or more.');
+    const moq = num(d.moq);
+    if (moq !== undefined && (!Number.isInteger(moq) || moq < 1 || moq > 1e7)) bad('Minimum order quantity must be a whole number of 1 or more.');
+    if (d.handle !== undefined && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(d.handle))) bad('Handle may only contain lowercase letters, numbers and single hyphens.');
+    if (!isUpdate && (!d.title || !String(d.title).trim())) bad('Product title is required.');
+    if (d.title !== undefined && String(d.title).length > 300) bad('Product title is too long (max 300 characters).');
+  }
+
   async create(data: any) {
+    this.assertProductInput(data, false);
     const { tierPrices, hasVariants, variantOptions, variants, ...rest } = this.withCategories(data, false);
     const plan = hasVariants ? await this.validateVariants(undefined, variantOptions, variants) : null;
     return this.prisma.$transaction(async (tx) => {
@@ -208,6 +227,7 @@ export class ProductsService {
   }
 
   async update(id: string, data: any) {
+    this.assertProductInput(data, true);
     const { tierPrices, hasVariants, variantOptions, variants, ...rest } = this.withCategories(data, true);
     // hasVariants left out (e.g. a status-only update) means: leave the variants as they are.
     const plan = hasVariants === true ? await this.validateVariants(id, variantOptions, variants) : null;
@@ -770,7 +790,7 @@ export class ProductsService {
     imageMapping: Record<string, string> = {},
   ) {
     const XLSX = await import('xlsx');
-    const workbook = XLSX.read(buffer, { type: 'buffer' });
+    const workbook = readUploadedWorkbook(XLSX, buffer);
     const sheetName = workbook.SheetNames[0];
     const sheet = workbook.Sheets[sheetName];
     const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
@@ -796,7 +816,12 @@ export class ProductsService {
       imagesUploaded: 0,
       rolePricesSet: 0,
       rolePriceWarnings: [] as string[],
+      variantsCreated: 0,
+      variantsUpdated: 0,
     };
+    // WooCommerce "variation" rows (they name their product in Parent) become variants of that product once
+    // every product row has been imported.
+    const variationRows: { r: Record<string, any>; rowNumber: number; parentSku: string }[] = [];
     const priceRoles = await this.loadRolePricingRoles();
     for (const header of this.findUnmatchedRolePriceHeaders(Object.keys(rows[0] || {}), priceRoles)) {
       results.rolePriceWarnings.push(
@@ -849,6 +874,15 @@ export class ProductsService {
 
       try {
         const r = this.normalizeRowKeys(row);
+        const parentRef = this.getField(r, 'Parent');
+        if (parentRef) {
+          variationRows.push({ r, rowNumber: i + 2, parentSku: parentRef.replace(/^id:/i, '') });
+          continue;
+        }
+        if (this.getField(r, 'Type').toLowerCase() === 'variation') {
+          results.errors.push(`Row ${i + 2}: a variation row needs the parent product's SKU in the Parent column`);
+          continue;
+        }
         const sku = this.getField(r, 'sku', 'skuCode', 'itemCode', 'productCode');
         const title = this.getField(r, 'title', 'name', 'productTitle', 'productName', 'itemName');
         const salePriceStr = this.getField(r, 'Sale price');
@@ -881,6 +915,8 @@ export class ProductsService {
           ? explicitStatus.toUpperCase()
           : published ? (['1', 'true', 'yes'].includes(published.toLowerCase()) ? 'PUBLISHED' : 'DRAFT') : 'PUBLISHED';
         const vendorName = this.getField(r, 'vendorName', 'Brands');
+        // HSN/SAC code printed against the product on invoices.
+        const hsnCode = this.getField(r, 'HSN Code', 'HSN', 'HSN/SAC', 'HSN SAC Code', 'hsnCode').slice(0, 20);
         const categories = this.getField(r, 'Categories', 'category', 'categoryName');
         const categoryName = categories.split(',')[0]?.split('>').pop()?.trim() || '';
         const tagsStr = this.getField(r, 'tags');
@@ -931,8 +967,12 @@ export class ProductsService {
           if (hasInventoryQuantity && Number.isFinite(inventoryQuantity)) updateData.inventoryQuantity = inventoryQuantity;
           if (backorders) updateData.allowBackorder = allowBackorder;
           if (description && (!existing.description || this.descriptionNeedsCleaning(existing.description))) updateData.description = description;
-          if (existing.status === 'DRAFT' && status === 'PUBLISHED') updateData.status = 'PUBLISHED';
+          // Publishing needs a price: a product without one stays a draft instead of going live for ₹0.
+          const priceAfter = updateData.unitPrice ?? Number(existing.unitPrice);
+          if (existing.status === 'DRAFT' && status === 'PUBLISHED' && Number(priceAfter) > 0) updateData.status = 'PUBLISHED';
           if (!existing.vendorName && vendorName) updateData.vendorName = vendorName;
+          // An HSN code in the sheet is taken as the correct one, even over a code already saved.
+          if (hsnCode && existing.hsnCode !== hsnCode) updateData.hsnCode = hsnCode;
           if (!existing.categoryId && categoryId) { updateData.categoryId = categoryId; updateData.categories = { connect: { id: categoryId } }; }
           if ((!existing.tags || existing.tags.length === 0) && tags.length > 0) updateData.tags = tags;
           if (!existing.compareAtPrice && compareAtPrice) updateData.compareAtPrice = compareAtPrice;
@@ -962,8 +1002,9 @@ export class ProductsService {
               description: description || null,
               // A missing price is safely imported as zero-value draft data, not
               // accidentally published as a free product.
-              status: (!hasUnitPrice ? 'DRAFT' : ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(status) ? status : 'PUBLISHED') as ProductStatus,
+              status: (!hasUnitPrice || unitPrice <= 0 ? 'DRAFT' : ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(status) ? status : 'PUBLISHED') as ProductStatus,
               vendorName: vendorName || null,
+              hsnCode: hsnCode || null,
               categoryId: categoryId || null,
               categories: categoryId ? { connect: { id: categoryId } } : undefined,
               tags,
@@ -1086,6 +1127,8 @@ export class ProductsService {
       }
     }
 
+    await this.importVariationRows(variationRows, productsBySku, results, imageDownloadCache, updatedProductIds, createdProductIds);
+
     // Report unmatched local image files
     const matchedFilenames = new Set(
       imageFiles.filter((f) => imageMapping[f.originalname]).map((f) => f.originalname),
@@ -1103,9 +1146,118 @@ export class ProductsService {
     return results;
   }
 
+  /**
+   * Turns WooCommerce variation rows into variants of their parent product: each row's "Attribute N name / value(s)"
+   * cells are its options (e.g. Color = Red), and it brings its own SKU, price, stock and image. The parent is switched
+   * to "has variants" and its price / stock follow the variants. A variant that already exists (same SKU) gets its stock
+   * updated, and its price only if it has none, the same rule ordinary product rows follow.
+   */
+  private async importVariationRows(
+    rows: { r: Record<string, any>; rowNumber: number; parentSku: string }[],
+    productsBySku: Map<string, any>,
+    results: { errors: string[]; imageErrors: string[]; variantsCreated: number; variantsUpdated: number; imagesDownloaded: number },
+    imageDownloadCache: Map<string, Promise<string | null>>,
+    updatedProductIds: Set<string>,
+    createdProductIds: Set<string>,
+  ) {
+    const byParent = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = this.normalizeImportIdentity(row.parentSku);
+      byParent.set(key, [...(byParent.get(key) || []), row]);
+    }
+
+    for (const [parentKey, group] of byParent) {
+      const parent = productsBySku.get(parentKey);
+      if (!parent) {
+        for (const g of group) results.errors.push(`Row ${g.rowNumber}: parent product "${g.parentSku}" was not found — add its row (Type "variable") to the sheet`);
+        continue;
+      }
+      const fresh = await this.prisma.product.findUnique({ where: { id: parent.id }, include: { variants: { where: LIVE_VARIANTS_WHERE } } });
+      if (!fresh) continue;
+
+      // Option list: what the product already has, plus any new names / values from these rows.
+      const options: { name: string; values: string[] }[] = Array.isArray(fresh.variantOptions)
+        ? (fresh.variantOptions as any[]).map((o) => ({ name: String(o.name), values: [...(o.values || [])].map(String) }))
+        : [];
+      const planned: { rowNumber: number; sku: string; picked: Record<string, string>; price: number; stock: number | null; image: string }[] = [];
+      for (const g of group) {
+        const picked: Record<string, string> = {};
+        for (let n = 1; n <= 5; n++) {
+          const name = this.getField(g.r, `Attribute ${n} name`);
+          const value = this.getField(g.r, `Attribute ${n} value(s)`).split(',')[0]?.trim();
+          if (!name || !value) continue;
+          let opt = options.find((o) => o.name.toLowerCase() === name.toLowerCase());
+          if (!opt) options.push((opt = { name, values: [] }));
+          let v = opt.values.find((x) => x.toLowerCase() === value.toLowerCase());
+          if (!v) opt.values.push((v = value));
+          picked[opt.name] = v;
+        }
+        const sku = this.getField(g.r, 'sku', 'skuCode', 'itemCode', 'productCode');
+        if (!sku) { results.errors.push(`Row ${g.rowNumber}: variation needs its own SKU`); continue; }
+        if (Object.keys(picked).length === 0) { results.errors.push(`Row ${g.rowNumber}: variation ${sku} needs its option in "Attribute 1 name" / "Attribute 1 value(s)" (e.g. Color / Red)`); continue; }
+        const sale = this.parseNumericField(this.getField(g.r, 'Sale price'));
+        const regular = this.parseNumericField(this.getField(g.r, 'Regular price', 'unitPrice', 'price'));
+        const price = Number.isFinite(sale) ? sale : regular;
+        const stockStr = this.getField(g.r, 'Stock', 'inventoryQuantity', 'qty', 'quantity');
+        const stock = stockStr ? Math.round(this.parseNumericField(stockStr)) : null;
+        if (stock !== null && (!Number.isFinite(stock) || stock < 0)) { results.errors.push(`Row ${g.rowNumber}: variation ${sku} has an invalid Stock`); continue; }
+        if (!Number.isFinite(price) || price < 0) { results.errors.push(`Row ${g.rowNumber}: variation ${sku} needs a price (Sale price or Regular price)`); continue; }
+        const image = this.getField(g.r, 'Images', 'image', 'imageUrl').split(',')[0]?.trim() || '';
+        planned.push({ rowNumber: g.rowNumber, sku, picked, price: Math.round(price * 100) / 100, stock, image });
+      }
+      if (planned.length === 0) continue;
+
+      let changed = false;
+      for (const p of planned) {
+        try {
+          // Every variant names a value for every option; one the row didn't give gets the option's first value.
+          const full: Record<string, string> = {};
+          for (const o of options) full[o.name] = p.picked[o.name] ?? o.values[0];
+          const optionsKey = options.map((o) => `${o.name.toLowerCase()}=${full[o.name].toLowerCase()}`).join('|');
+
+          let imageUrl: string | null = null;
+          if (/^https?:\/\//.test(p.image)) {
+            let dl = imageDownloadCache.get(p.image);
+            if (!dl) { dl = this.downloadImageToDisk(p.image); imageDownloadCache.set(p.image, dl); }
+            imageUrl = (await dl) || p.image;
+            if (imageUrl !== p.image) results.imagesDownloaded++;
+          } else if (p.image.startsWith('/uploads/')) imageUrl = p.image;
+
+          const bySku = await this.prisma.productVariant.findUnique({ where: { sku: p.sku } });
+          if (bySku && bySku.productId !== parent.id) { results.errors.push(`Row ${p.rowNumber}: variant SKU ${p.sku} already belongs to another product`); continue; }
+          const current = bySku || fresh.variants.find((v) => v.optionsKey === optionsKey);
+          if (current) {
+            const data: any = { options: full, optionsKey };
+            if (p.stock !== null) data.inventoryQuantity = p.stock;
+            if (!Number(current.price)) data.price = p.price;
+            if (imageUrl && (!current.images || current.images.length === 0)) { data.images = [imageUrl]; data.image = imageUrl; }
+            await this.prisma.productVariant.update({ where: { id: current.id }, data });
+            results.variantsUpdated++;
+          } else {
+            await this.prisma.productVariant.create({
+              data: {
+                productId: parent.id, sku: p.sku, options: full, optionsKey, price: p.price,
+                inventoryQuantity: p.stock ?? 0, images: imageUrl ? [imageUrl] : [], image: imageUrl,
+                position: fresh.variants.length + results.variantsCreated,
+              },
+            });
+            results.variantsCreated++;
+          }
+          changed = true;
+        } catch (err: any) {
+          results.errors.push(`Row ${p.rowNumber}: variant ${p.sku} could not be saved — ${String(err?.message || err).split('\n').pop()}`);
+        }
+      }
+      if (!changed) continue;
+      await this.prisma.product.update({ where: { id: parent.id }, data: { hasVariants: true, variantOptions: options } });
+      await syncProductFromVariants(this.prisma, parent.id);
+      if (!createdProductIds.has(parent.id)) updatedProductIds.add(parent.id);
+    }
+  }
+
   async bulkUpdateFromExcel(buffer: Buffer): Promise<{ updated: number; errors: string[] }> {
     const XLSX = await import('xlsx');
-    const workbook = XLSX.read(buffer, { type: 'buffer' });
+    const workbook = readUploadedWorkbook(XLSX, buffer);
     const sheet = workbook.Sheets[workbook.SheetNames[0]];
     const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
 

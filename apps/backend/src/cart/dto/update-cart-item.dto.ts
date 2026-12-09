@@ -1,4 +1,4 @@
-import { IsString, IsNumber } from 'class-validator';
+import { IsString, IsNumber, IsInt, Min } from 'class-validator';
 
 export class UpdateCartItemDto {
   @IsString()

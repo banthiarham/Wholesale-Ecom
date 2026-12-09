@@ -20,7 +20,7 @@ import { UserRole, UserStatus } from '@prisma/client';
 import { UsersService } from './users.service';
 import { UsersBulkService } from './users-bulk.service';
 import { CreateUserDto } from './dto/create-user.dto';
-import { UpdateUserDto } from './dto/update-user.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 import { AdminUpdateUserDto } from './dto/admin-update-user.dto';
 import { UserResponseDto } from './dto/user-response.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -129,7 +129,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Update current user profile' })
   updateMe(
     @CurrentUser('id') userId: string,
-    @Body() updateUserDto: UpdateUserDto,
+    @Body() updateUserDto: UpdateProfileDto,
   ): Promise<UserResponseDto> {
     return this.usersService.update(userId, updateUserDto);
   }

@@ -859,7 +859,7 @@ export default function OrderDetailPage() {
               <span className="w-10 h-10 rounded-xl bg-primary-50 text-primary-600 flex items-center justify-center"><Landmark size={20} /></span>
               <div className="flex-1">
                 <h3 className="font-bold text-gray-900">Bank Transfer Details</h3>
-                <p className="text-xs text-gray-500">Order #{order.orderNumber.slice(0, 8)} · {formatPrice(Number(order.totalAmount))}</p>
+                <p className="text-xs text-gray-500">Order #{order.orderNumber.slice(0, 8).toUpperCase()} · {formatPrice(Number(order.totalAmount))}</p>
               </div>
               <button type="button" onClick={() => setShowBank(false)} aria-label="Close" className="p-1.5 hover:bg-gray-100 rounded-lg"><X size={18} /></button>
             </div>

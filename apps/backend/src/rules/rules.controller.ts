@@ -9,6 +9,8 @@ import {
   Param,
   Query,
   UseGuards,
+  BadRequestException,
+  Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery } from '@nestjs/swagger';
 import { RulesService } from './rules.service';
@@ -18,6 +20,11 @@ import { SettingsService } from '../settings/settings.service';
 import { CreateRuleDto } from './dto/create-rule.dto';
 import { UpdateRuleDto } from './dto/update-rule.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
+
+/** The signed-in buyer's role name (rules target roles by name), or undefined for guests. */
+const roleOf = (req: any): string | undefined =>
+  req?.user ? req.user.effectiveRole || req.user.roleRel?.name || req.user.role : undefined;
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -34,17 +41,20 @@ export class RulesController {
   ) {}
 
   @Get('product-offers')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Offers available on a product and the one currently applied (public)' })
   @ApiQuery({ name: 'productId', required: true })
   @ApiQuery({ name: 'quantity', required: false })
   @ApiQuery({ name: 'choice', required: false, description: 'Rule id the shopper picked, or "none"' })
   @ApiQuery({ name: 'inCart', required: false, description: 'Units of this product already in the cart (e.g. other variants)' })
   async productOffers(
+    @Req() req: any,
     @Query('productId') productId: string,
     @Query('quantity') quantity?: string,
     @Query('choice') choice?: string,
     @Query('inCart') inCart?: string,
   ) {
+    if (!productId) throw new BadRequestException('productId is required');
     const qty = quantity ? parseInt(quantity, 10) : undefined;
     const already = inCart ? parseInt(inCart, 10) : undefined;
     return this.rulesEngine.getProductOffers({
@@ -52,13 +62,15 @@ export class RulesController {
       quantity: Number.isFinite(qty as number) ? qty : undefined,
       offerChoice: choice || undefined,
       inCart: Number.isFinite(already as number) ? already : undefined,
+      userRole: roleOf(req),
     });
   }
 
   @Get('tax-rates')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Active GST rules (public) — lets the storefront show GST-inclusive prices' })
-  async taxRates() {
-    return { rules: await this.rulesEngine.getPublicTaxRates() };
+  async taxRates(@Req() req: any) {
+    return { rules: await this.rulesEngine.getPublicTaxRates(roleOf(req)) };
   }
 
   @Get()

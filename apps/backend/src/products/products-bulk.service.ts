@@ -8,10 +8,12 @@ const ROLE_PREFIX = 'Role Price: ';
 const ROLE_QTY_PREFIX = 'Role Quantity: ';
 
 const BASE_HEADERS = [
-  'ID', 'SKU', 'Title', 'URL Handle', 'Status', 'Categories', 'Company Name', 'Vendor Name', 'Tags', 'Description',
+  'ID', 'SKU', 'Title', 'URL Handle', 'Status', 'Categories', 'Company Name', 'HSN Code', 'Vendor Name', 'Tags', 'Description',
   'Unit Price', 'Compare At Price', 'MOQ', 'Inventory Quantity', 'Allow Backorder', 'Manage Inventory',
   'Tier Prices', 'Images',
 ];
+// One extra row per variant (under its product's row): only these columns are read back for it.
+const VARIANT_HEADERS = ['Variant SKU', 'Variant Options', 'Variant Price', 'Variant Stock', 'Variant Active'];
 
 const priceText = (n: unknown) => (n === null || n === undefined ? '' : String(Number(n)));
 
@@ -32,6 +34,7 @@ export class ProductsBulkService {
         category: { select: { name: true } },
         tierPrices: { orderBy: { minQty: 'asc' } },
         rolePrices: true,
+        variants: { where: LIVE_VARIANTS_WHERE, orderBy: { position: 'asc' } },
       },
       orderBy: { title: 'asc' },
     });
@@ -48,6 +51,7 @@ export class ProductsBulkService {
         Status: p.status,
         Categories: cats.join('|'),
         'Company Name': p.companyName || '',
+        'HSN Code': p.hsnCode || '',
         'Vendor Name': p.vendorName || '',
         Tags: (p.tags || []).join('|'),
         Description: p.description || '',
@@ -67,8 +71,21 @@ export class ProductsBulkService {
         row[`${ROLE_QTY_PREFIX}${r.name}`] = first ? first.minQty : '';
       }
       rows.push(row);
+      // Variant rows: matched on ID + Variant SKU when imported; edit Variant Price / Stock / Active there.
+      for (const v of p.variants || []) {
+        rows.push({
+          ID: p.id,
+          SKU: p.sku || '',
+          Title: `${p.title} (${variantLabel(v.options as any, p.variantOptions as any)})`,
+          'Variant SKU': v.sku,
+          'Variant Options': variantLabel(v.options as any, p.variantOptions as any),
+          'Variant Price': priceText(v.price),
+          'Variant Stock': v.inventoryQuantity,
+          'Variant Active': v.isActive ? 'TRUE' : 'FALSE',
+        });
+      }
     }
-    return toCsv([...BASE_HEADERS, ...roleHeaders], rows);
+    return toCsv([...BASE_HEADERS, ...VARIANT_HEADERS, ...roleHeaders], rows);
   }
 
   /**
@@ -130,6 +147,10 @@ export class ProductsBulkService {
           if (price !== undefined) { if (Number.isNaN(price) || price < 0) { errors.push(`${where}: invalid Variant Price`); continue; } vdata.price = price; }
           if (stock !== undefined) { if (Number.isNaN(stock) || stock < 0 || !Number.isInteger(stock)) { errors.push(`${where}: invalid Variant Stock`); continue; } vdata.inventoryQuantity = stock; }
           if (active !== undefined) vdata.isActive = active;
+          // Values that already match what is stored are not a change.
+          if (vdata.price !== undefined && Number(variant.price) === vdata.price) delete vdata.price;
+          if (vdata.inventoryQuantity === variant.inventoryQuantity) delete vdata.inventoryQuantity;
+          if (vdata.isActive === variant.isActive) delete vdata.isActive;
           if (Object.keys(vdata).length === 0) { unchanged++; continue; }
           await this.prisma.productVariant.update({ where: { id: variant.id }, data: vdata });
           await syncProductFromVariants(this.prisma, product.id);
@@ -152,7 +173,7 @@ export class ProductsBulkService {
         if (newSku && newSku !== product.sku) data.sku = newSku;
         const status = (row.get('Status') || '').toUpperCase();
         if (status) { if (!STATUSES.includes(status)) bad(`invalid Status "${status}"`); data.status = status; }
-        for (const [col, field] of [['Company Name', 'companyName'], ['Vendor Name', 'vendorName'], ['Description', 'description']] as const) {
+        for (const [col, field] of [['Company Name', 'companyName'], ['HSN Code', 'hsnCode'], ['Vendor Name', 'vendorName'], ['Description', 'description']] as const) {
           const v = row.get(col);
           if (v === undefined || v === '') continue;
           data[field] = isClear(v) ? null : v;
@@ -228,7 +249,8 @@ export class ProductsBulkService {
         const same = (a: unknown, b: unknown) => JSON.stringify(a instanceof Object && 'toNumber' in (a as any) ? Number(a) : a ?? null) === JSON.stringify(b ?? null);
         for (const k of Object.keys(data)) if (same(product[k], data[k])) delete data[k];
         if (categoryIds) {
-          const cur = (product.categories || []).map((c: any) => c.id).sort();
+          // Same view as the export: the category list, or the main category for a product that has no list.
+          const cur = (product.categories?.length ? product.categories.map((c: any) => c.id) : product.categoryId ? [product.categoryId] : []).sort();
           if (JSON.stringify(cur) === JSON.stringify([...categoryIds].sort())) categoryIds = undefined;
         }
         const pairKey = (list: { minQty: number; price: unknown }[]) => JSON.stringify(list.map((x) => [x.minQty, Number(x.price)]).sort((a, b) => a[0] - b[0]));

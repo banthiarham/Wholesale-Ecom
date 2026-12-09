@@ -1,7 +1,39 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Search, PackageOpen, X, Paperclip, Loader2, Check, Ban, History as HistoryIcon } from "lucide-react"
+import Link from "next/link"
+import { Search, PackageOpen, X, Paperclip, Loader2, Check, Ban, History as HistoryIcon, ExternalLink } from "lucide-react"
+import { formatPrice } from "@/lib/utils"
+
+interface BulkLine {
+  productId: string
+  variantId: string | null
+  quantity: number
+  unitPrice: number
+  lineTotal: number
+  title: string
+  variantLabel: string | null
+  sku: string | null
+}
+
+interface OrderAddress {
+  fullName?: string
+  phone?: string
+  email?: string
+  street?: string
+  apartment?: string
+  landmark?: string
+  city?: string
+  state?: string
+  zip?: string
+  country?: string
+}
+
+const PAYMENT_LABELS: Record<string, string> = { COD: "Cash on Delivery", BANK_TRANSFER: "Bank Transfer", UPI: "UPI" }
+
+function addressText(a: OrderAddress) {
+  return [a.fullName, [a.street, a.apartment, a.landmark].filter(Boolean).join(", "), [a.city, a.state, a.zip].filter(Boolean).join(", "), a.country, a.phone].filter(Boolean).join(" · ")
+}
 import { SkeletonTable } from "@/components/admin/Skeleton"
 
 interface BulkOrderRequest {
@@ -24,6 +56,12 @@ interface BulkOrderRequest {
   createdAt: string
   user: { id: string; firstName: string; lastName: string; email: string; companyName: string | null } | null
   product: { id: string; title: string; handle: string; thumbnail: string | null; sku: string | null } | null
+  /** Set on requests made with the bulk order form: these become the order when accepted. */
+  items?: BulkLine[] | null
+  shippingAddress?: OrderAddress | null
+  billingAddress?: OrderAddress | null
+  paymentMethod?: string | null
+  order?: { id: string; orderNumber: string; status: string; totalAmount: string | number } | null
 }
 
 interface StatusHistoryEntry {
@@ -109,11 +147,12 @@ export default function AdminBulkOrdersPage() {
       const data = await res.json()
       if (res.ok) {
         const adminComment = comment.trim() || null
-        setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status, adminComment } : r)))
-        setSelected((prev) => (prev && prev.id === id ? { ...prev, status, adminComment } : prev))
+        const order = data.bulkOrder?.order ?? null
+        setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status, adminComment, order } : r)))
+        setSelected((prev) => (prev && prev.id === id ? { ...prev, status, adminComment, order } : prev))
         loadHistory(id)
       } else {
-        alert(data.message || "Could not update status")
+        alert(Array.isArray(data.message) ? data.message.join(", ") : data.message || "Could not update status")
       }
     } catch (e) {
       console.error(e)
@@ -235,6 +274,7 @@ export default function AdminBulkOrdersPage() {
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${STATUS_COLORS[r.status] || "bg-gray-100 text-gray-700"}`}>
                         {STATUS_LABELS[r.status] || r.status}
                       </span>
+                      {r.order && <span className="block text-[11px] text-green-700 dark:text-green-400 mt-1 whitespace-nowrap">Order #{r.order.orderNumber.slice(0, 8).toUpperCase()}</span>}
                     </td>
                   </tr>
                 ))}
@@ -287,7 +327,7 @@ export default function AdminBulkOrdersPage() {
                       disabled={savingStatus}
                       className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-semibold bg-green-600 text-white hover:bg-green-700 disabled:opacity-50 transition-colors"
                     >
-                      <Check size={15} /> Accept
+                      {savingStatus ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} {selected.items?.length ? "Accept & create order" : "Accept"}
                     </button>
                     <button
                       type="button"
@@ -298,6 +338,11 @@ export default function AdminBulkOrdersPage() {
                       <Ban size={15} /> Reject
                     </button>
                   </div>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    {selected.items?.length
+                      ? `Accepting creates an order for this customer with the products, prices, addresses and payment method below (${PAYMENT_LABELS[selected.paymentMethod || ""] || "Cash on Delivery"}). Stock is reserved and GST and shipping are added as for any order; you can still edit the order afterwards.`
+                      : "This is a free-text quote request without order details, so accepting it does not create an order."}
+                  </p>
                 </>
               ) : (
                 selected.adminComment && (
@@ -308,6 +353,16 @@ export default function AdminBulkOrdersPage() {
                 )
               )}
             </div>
+
+            {selected.order && (
+              <div className="mb-5 p-4 rounded-xl bg-green-50 dark:bg-green-900/20 border border-green-100 dark:border-green-800 flex items-center justify-between gap-3">
+                <div className="text-sm text-green-800 dark:text-green-300">
+                  <p className="font-semibold">Order #{selected.order.orderNumber.slice(0, 8).toUpperCase()} created</p>
+                  <p className="text-xs">Total {formatPrice(Number(selected.order.totalAmount))} incl. GST · {selected.order.status}</p>
+                </div>
+                <Link href={`/admin/orders/${selected.order.id}`} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-600 text-white text-sm font-medium hover:bg-green-700">Open order <ExternalLink size={13} /></Link>
+              </div>
+            )}
 
             {/* Order details — plain key/value table per field, matching the rest of the
                 Admin Panel's table styling instead of the old scattered icon-card grid. */}
@@ -329,6 +384,9 @@ export default function AdminBulkOrdersPage() {
                   <InfoRow label="Email">{selected.email}</InfoRow>
                   <InfoRow label="Mobile Number">{selected.mobileNumber}</InfoRow>
                   <InfoRow label="Business Address">{selected.businessAddress}</InfoRow>
+                  {selected.shippingAddress && <InfoRow label="Delivery Address">{addressText(selected.shippingAddress)}</InfoRow>}
+                  {selected.billingAddress && <InfoRow label="Billing Address">{addressText(selected.billingAddress)}</InfoRow>}
+                  {selected.paymentMethod && <InfoRow label="Payment">{PAYMENT_LABELS[selected.paymentMethod] || selected.paymentMethod}</InfoRow>}
                   <InfoRow label="Expected Budget">{selected.budget}</InfoRow>
                   <InfoRow label="Expected Delivery Date">{new Date(selected.expectedDeliveryDate).toLocaleDateString("en-IN")}</InfoRow>
                   <InfoRow label="Buyer Comment">{selected.message || "—"}</InfoRow>
@@ -337,6 +395,42 @@ export default function AdminBulkOrdersPage() {
             </div>
 
             {/* Product line items — each product the buyer listed gets its own row. */}
+            {selected.items?.length ? (
+              <div className="mb-5">
+                <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">Products (become the order lines)</p>
+                <div className="rounded-xl border border-gray-100 dark:border-gray-800 overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 dark:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left font-medium text-gray-600 dark:text-gray-400">Product</th>
+                        <th className="px-4 py-2.5 text-left font-medium text-gray-600 dark:text-gray-400">SKU</th>
+                        <th className="px-4 py-2.5 text-right font-medium text-gray-600 dark:text-gray-400">Qty</th>
+                        <th className="px-4 py-2.5 text-right font-medium text-gray-600 dark:text-gray-400">Price / unit</th>
+                        <th className="px-4 py-2.5 text-right font-medium text-gray-600 dark:text-gray-400">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                      {selected.items.map((l, i) => (
+                        <tr key={i}>
+                          <td className="px-4 py-2.5 text-gray-900 dark:text-gray-100">{l.title}{l.variantLabel && <span className="block text-xs text-gray-500">{l.variantLabel}</span>}</td>
+                          <td className="px-4 py-2.5 text-gray-500 dark:text-gray-400 font-mono text-xs whitespace-nowrap">{l.sku || "—"}</td>
+                          <td className="px-4 py-2.5 text-right text-gray-700 dark:text-gray-300">{l.quantity}</td>
+                          <td className="px-4 py-2.5 text-right text-gray-700 dark:text-gray-300 whitespace-nowrap">{formatPrice(l.unitPrice)}</td>
+                          <td className="px-4 py-2.5 text-right font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">{formatPrice(l.lineTotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-gray-50 dark:bg-gray-800/50">
+                        <td colSpan={4} className="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase">Total excl. GST</td>
+                        <td className="px-4 py-2.5 text-right font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">{formatPrice(selected.items.reduce((s, l) => s + l.lineTotal, 0))}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+                <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1.5">Prices are the customer&apos;s own prices for these quantities when they sent the request.</p>
+              </div>
+            ) : (
             <div className="mb-5">
               <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">Product Details</p>
               <div className="rounded-xl border border-gray-100 dark:border-gray-800 overflow-x-auto">
@@ -363,6 +457,7 @@ export default function AdminBulkOrdersPage() {
                 <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1.5">Requested quantity reflects the total for the full order, not per product.</p>
               )}
             </div>
+            )}
 
             {selected.attachmentUrl && (
               <a

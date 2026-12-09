@@ -15,7 +15,9 @@ let inflight: Promise<TaxRate[]> | null = null
 function loadRates(): Promise<TaxRate[]> {
   if (cache) return Promise.resolve(cache)
   if (!inflight) {
-    inflight = fetch("/api/rules/tax-rates")
+    // Signed in: GST rules meant only for the buyer's role count too.
+    const tok = typeof window !== "undefined" ? localStorage.getItem("token") : null
+    inflight = fetch("/api/rules/tax-rates", { headers: tok ? { Authorization: `Bearer ${tok}` } : {} })
       .then((r) => (r.ok ? r.json() : { rules: [] }))
       .then((d) => (cache = Array.isArray(d.rules) ? d.rules : []))
       .catch(() => [] as TaxRate[])

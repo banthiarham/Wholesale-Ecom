@@ -7,6 +7,7 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { AdminUpdateUserDto } from './dto/admin-update-user.dto';
 import * as XLSX from 'xlsx';
+import { readUploadedWorkbook } from '../common/bulk-csv';
 
 @Injectable()
 export class UsersService {
@@ -50,6 +51,8 @@ export class UsersService {
     const user = await this.prisma.user.create({
       data: {
         ...createUserDto,
+        // Accounts an admin creates are usable straight away (the schema default is PENDING_VERIFICATION).
+        status: (createUserDto as any).status ?? UserStatus.ACTIVE,
         role: roleEnum,
         roleId: roleId || null,
         password: hashedPassword,
@@ -62,7 +65,7 @@ export class UsersService {
   async bulkUpload(fileBuffer: Buffer): Promise<{ created: number; skipped: number; errors: string[] }> {
     let rows: Record<string, unknown>[];
     try {
-      const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
+      const workbook = readUploadedWorkbook(XLSX, fileBuffer);
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
     } catch {

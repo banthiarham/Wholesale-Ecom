@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
+import { imageUploadOptions } from '../common/upload-filters';
 import { extname, join } from 'path';
 import { BannersService } from './banners.service';
 import { CreateBannerDto } from './dto/create-banner.dto';
@@ -68,6 +69,7 @@ export class BannersController {
   @Roles('ADMIN')
   @UseInterceptors(
     FileInterceptor('file', {
+      ...imageUploadOptions,
       storage: diskStorage({
         destination: (req: any, file: any, cb: any) => {
           cb(null, join(process.cwd(), 'uploads', 'banners'));

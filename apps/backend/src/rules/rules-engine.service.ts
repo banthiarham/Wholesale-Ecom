@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
+/** State / region names match regardless of case or stray spaces ("maharashtra " = "Maharashtra"). */
+const same = (x?: string, y?: string) => (x ?? '').trim().toLowerCase() === (y ?? '').trim().toLowerCase();
+
 export interface CartItemContext {
   productId: string;
   categoryId?: string;
@@ -14,6 +17,8 @@ export interface CartItemContext {
   offerChoice?: string;
   /** Variant of this cart line (products with variants have one line per variant). */
   variantId?: string;
+  /** Part of a configured package: priced by the package, so product offers don't apply to it. */
+  isPackage?: boolean;
 }
 
 export interface ProductOffer {
@@ -62,6 +67,8 @@ export interface RuleEvaluationResult {
     cgstRate: number;
     sgstRate: number;
     igstRate: number;
+    /** Value this rate applies to: the matching items' line total for a product/category-scoped rule; absent = the whole cart. */
+    base?: number;
   }[];
   checkoutRestrictions: { restricted: boolean; message: string; ruleName: string }[];
   quantityDiscounts: { productId?: string; tiers: { minQty: number; discountType: string; discountValue: number }[]; ruleName: string }[];
@@ -78,6 +85,8 @@ export interface RuleAdjustmentLine {
   quantity: number;
   /** The price this buyer pays per unit before offers (role / contract / tier / base price). */
   unitPrice: number;
+  /** Package lines are priced by their package: no product offers or quantity discounts. */
+  isPackage?: boolean;
 }
 
 export interface RuleAdjustments {
@@ -111,6 +120,7 @@ export function computeRuleAdjustments(lines: RuleAdjustmentLine[], result: Rule
   for (const d of result.productDiscounts || []) pending.set(d.productId, [...(pending.get(d.productId) || []), d]);
 
   const perLine = lines.map((l) => {
+    if (l.isPackage) return { offerDiscount: 0, offerRuleName: null, qtyDiscount: 0, qtyRuleName: null };
     const gross = l.unitPrice * l.quantity;
     const d = pending.get(l.productId)?.shift();
     let offerDiscount = d ? Math.min(l.unitPrice, Math.max(0, d.discountAmount)) * l.quantity : 0;
@@ -151,7 +161,7 @@ export class RulesEngineService {
    * delivery state isn't known while browsing, so only rules that apply everywhere can be
    * folded into a displayed price.
    */
-  async getPublicTaxRates(): Promise<{ taxRate: number; productIds: string[]; categoryIds: string[] }[]> {
+  async getPublicTaxRates(userRole?: string): Promise<{ taxRate: number; productIds: string[]; categoryIds: string[] }[]> {
     const now = new Date();
     const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
@@ -166,7 +176,7 @@ export class RulesEngineService {
       },
       orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
     });
-    return rules
+    return this.forRole(rules, userRole)
       .map((r) => ({ c: (r.conditions || {}) as Record<string, any>, a: (r.actions || {}) as Record<string, any> }))
       .filter(({ c, a }) => !c.region && Number(a.taxRate) > 0)
       .map(({ c, a }) => ({
@@ -179,6 +189,14 @@ export class RulesEngineService {
   private static readonly OFFER_TYPES = new Set([
     'PRODUCT_DISCOUNT', 'QUANTITY_BASED_DISCOUNT', 'BOGO', 'BUY_X_AND_Y_FREE',
   ]);
+
+  /**
+   * Every rule can target the whole store or only some roles (conditions.roleIds, by role name).
+   * An empty list means everyone; otherwise only signed-in buyers with one of those roles get it.
+   */
+  private forRole<T extends { conditions: any }>(rules: T[], userRole?: string): T[] {
+    return rules.filter((r) => this.matchesRole((r.conditions || {}) as Record<string, any>, { userRole } as RuleContext));
+  }
 
   private loadActiveRules() {
     const now = new Date();
@@ -285,13 +303,13 @@ export class RulesEngineService {
   }
 
   /** Public: the offers shown on a product page and which one is currently applied. */
-  async getProductOffers(params: { productId: string; quantity?: number; offerChoice?: string; inCart?: number }) {
+  async getProductOffers(params: { productId: string; quantity?: number; offerChoice?: string; inCart?: number; userRole?: string }) {
     const product = await this.prisma.product.findUnique({
       where: { id: params.productId },
       select: { id: true, categoryId: true, unitPrice: true, moq: true },
     });
     if (!product) return { offers: [] as ProductOffer[], appliedId: null as string | null };
-    const rules = await this.loadActiveRules();
+    const rules = this.forRole(await this.loadActiveRules(), params.userRole);
     const item: CartItemContext = {
       productId: product.id,
       categoryId: product.categoryId || undefined,
@@ -305,14 +323,16 @@ export class RulesEngineService {
 
   async evaluateRules(input: RuleContext): Promise<RuleEvaluationResult> {
     let context = input;
-    const rules = await this.loadActiveRules();
+    const rules = this.forRole(await this.loadActiveRules(), input.userRole);
 
     // One offer per product: decide each product's winning offer, then evaluate every offer
     // rule only against the products it won.
     const winners = new Map<string, string | null>();
-    for (const item of input.cartItems || []) {
+    // Package lines are priced by their package, so offers are decided on the ordinary lines only.
+    const offerLines = (input.cartItems || []).filter((i) => !i.isPackage);
+    for (const item of offerLines) {
       if (winners.has(item.productId)) continue;
-      const same = (input.cartItems || []).filter((i) => i.productId === item.productId);
+      const same = offerLines.filter((i) => i.productId === item.productId);
       const paid = same.find((i) => i.unitPrice > 0) || same[0];
       const choice = same.find((i) => i.offerChoice)?.offerChoice;
       // A product with variants has one cart line per variant; an offer's quantity condition is
@@ -359,7 +379,7 @@ export class RulesEngineService {
       }
 
       if (RulesEngineService.OFFER_TYPES.has(rule.type)) {
-        context = { ...input, cartItems: (input.cartItems || []).filter((i) => winners.get(i.productId) === rule.id) };
+        context = { ...input, cartItems: offerLines.filter((i) => winners.get(i.productId) === rule.id) };
       } else {
         context = input;
       }
@@ -489,9 +509,10 @@ export class RulesEngineService {
   }
 
   private matchesRole(c: Record<string, any>, context: RuleContext): boolean {
-    const roleNames: string[] = c.roleIds || [];
+    const roleNames: string[] = Array.isArray(c.roleIds) ? c.roleIds : [];
     if (roleNames.length === 0) return true;
-    return !!context.userRole && roleNames.includes(context.userRole);
+    const role = (context.userRole || '').toLowerCase();
+    return !!role && roleNames.some((r) => String(r).toLowerCase() === role);
   }
 
   private evaluateProductDiscount(
@@ -594,7 +615,7 @@ export class RulesEngineService {
   ) {
     if (!result.shipping) {
       const minOrderValue = c.minOrderValue || 0;
-      const regionMatch = !c.region || c.region === context.shippingRegion;
+      const regionMatch = !c.region || same(c.region, context.shippingRegion);
       const subtotalMet = (context.subtotal || 0) >= minOrderValue;
       if (regionMatch && subtotalMet) {
         let cost = 0;
@@ -625,7 +646,7 @@ export class RulesEngineService {
     _id: string, name: string, c: Record<string, any>, a: Record<string, any>,
     context: RuleContext, result: RuleEvaluationResult,
   ) {
-    const regionMatch = !c.region || c.region === context.shippingRegion;
+    const regionMatch = !c.region || same(c.region, context.shippingRegion);
     const items = this.matchesProducts(c, context);
     if (!regionMatch) return;
     if (items.length === 0 && (c.productIds?.length > 0 || c.categoryIds?.length > 0)) return;
@@ -638,10 +659,14 @@ export class RulesEngineService {
     // yet), default to CGST+SGST — the total tax charged is identical either way (taxRate is
     // never applied twice), only the label/breakdown differs.
     const taxRate = a.taxRate;
-    const isInterState = !!context.sellerState && !!context.shippingRegion && context.sellerState !== context.shippingRegion;
+    const isInterState = !!context.sellerState && !!context.shippingRegion && !same(context.sellerState, context.shippingRegion);
     const taxType: 'CGST_SGST' | 'IGST' = isInterState ? 'IGST' : 'CGST_SGST';
 
+    const scoped = (c.productIds?.length ?? 0) > 0 || (c.categoryIds?.length ?? 0) > 0;
+    const base = scoped ? items.reduce((s, i) => s + Number(i.unitPrice) * Number(i.quantity), 0) : undefined;
+
     result.taxes.push({
+      base,
       taxRate,
       taxLabel: a.taxLabel || 'GST',
       ruleName: name,

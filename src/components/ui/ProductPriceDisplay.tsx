@@ -6,6 +6,8 @@ export interface RolePricingInfo {
   savingsPercent?: number
   appliedRoleName?: string | null
   minQty?: number | null
+  /** The role's own minimum order quantity for the product (replaces the product MOQ). */
+  moq?: number | null
 }
 
 export interface RuleDiscountInfo {
@@ -40,7 +42,7 @@ export function ProductPriceDisplay({
   const comparePrice = !!(compareAtPrice && Number(compareAtPrice) > Number(unitPrice))
 
   if (isPriceHidden) {
-    return <span className="text-xs text-gray-500 italic">Login for pricing</span>
+    return <span className="text-xs text-gray-500 italic">{typeof window !== "undefined" && localStorage.getItem("token") ? "Price on request" : "Login for pricing"}</span>
   }
 
   // Prices below are what the customer will actually pay per unit: entered price + GST.

@@ -86,7 +86,7 @@ export class LedgerService {
     });
     if (!account) throw new NotFoundException('User not found');
 
-    const [orders, payments, returns, refunds, walletTransactions, creditInfo] = await Promise.all([
+    const [orders, payments, returns, refunds, walletTransactions, creditInfo, customerReceipts] = await Promise.all([
       this.prisma.order.findMany({
         where: { userId, ...(dateFilter ? { createdAt: dateFilter } : {}) },
         include: { payment: { include: { receipts: true } } },
@@ -95,7 +95,7 @@ export class LedgerService {
       this.prisma.payment.findMany({
         // Not date-filtered here: part-payment receipts are dated by when the money came in (filtered below).
         where: { order: { userId } },
-        include: { order: { select: { orderNumber: true, invoiceNumber: true } }, receipts: true },
+        include: { order: { select: { orderNumber: true, invoiceNumber: true } }, receipts: { include: { customerReceipt: { select: { receiptNumber: true } } } } },
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.returnRequest.findMany({
@@ -118,6 +118,8 @@ export class LedgerService {
         }
         throw err;
       }),
+      // Receipts recorded by an admin; the part allocated to orders already shows as order payments below.
+      this.prisma.customerReceipt.findMany({ where: { userId, status: 'ACTIVE' }, include: { allocations: { where: { status: 'VERIFIED' } } } }),
     ]);
 
     const entries: LedgerEntry[] = [];
@@ -146,7 +148,7 @@ export class LedgerService {
             id: `receipt-${r.id}`,
             source: 'PAYMENT',
             date: r.receivedAt,
-            description: `Payment received via ${r.method.replace(/_/g, ' ')}${r.reference ? ` (Ref ${r.reference})` : ''} for order ${p.order.invoiceNumber || '#' + p.order.orderNumber.slice(0, 8).toUpperCase()}`,
+            description: `${r.customerReceipt ? `Receipt ${r.customerReceipt.receiptNumber}: ` : ''}Payment received via ${r.method.replace(/_/g, ' ')}${r.reference ? ` (Ref ${r.reference})` : ''} for order ${p.order.invoiceNumber || '#' + p.order.orderNumber.slice(0, 8).toUpperCase()}`,
             amount: Number(r.amount),
             direction: 'CREDIT',
             status: 'RECEIVED',
@@ -166,6 +168,26 @@ export class LedgerService {
         direction: 'CREDIT',
         status: p.status,
         referenceId: p.orderId,
+        runningBalance: null,
+      });
+    }
+
+    // The part of a receipt not yet allocated to an order is an advance held for the customer.
+    let advanceOnAccount = 0;
+    for (const cr of customerReceipts) {
+      const unallocated = round2(Number(cr.amount) - cr.allocations.reduce((sum, a) => sum + Number(a.amount), 0));
+      if (unallocated <= 0.004) continue;
+      advanceOnAccount += unallocated;
+      if ((filters.from && cr.receivedAt < filters.from) || (filters.to && cr.receivedAt > filters.to)) continue;
+      entries.push({
+        id: `receipt-advance-${cr.id}`,
+        source: 'PAYMENT',
+        date: cr.receivedAt,
+        description: `Receipt ${cr.receiptNumber}: advance received via ${cr.method.replace(/_/g, ' ')}${cr.reference ? ` (Ref ${cr.reference})` : ''}, not yet allocated to an order`,
+        amount: unallocated,
+        direction: 'CREDIT',
+        status: 'ON ACCOUNT',
+        referenceId: cr.id,
         runningBalance: null,
       });
     }
@@ -268,7 +290,8 @@ export class LedgerService {
       openingBalanceDate: account.openingBalanceDate,
       openingBalanceNote: account.openingBalanceNote,
       // Everything the customer owes: the opening balance, what is unpaid on open orders, and wallet credit in use.
-      totalOutstanding: round2(opening + openOrdersDue + Math.max(0, -creditInfo.balance)),
+      totalOutstanding: round2(opening + openOrdersDue + Math.max(0, -creditInfo.balance) - advanceOnAccount),
+      advanceOnAccount: round2(advanceOnAccount),
       walletBalance: creditInfo.balance,
       creditLimit: creditInfo.creditLimit,
       availableCredit: creditInfo.availableCredit,

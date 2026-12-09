@@ -50,6 +50,13 @@ export class ReviewsService {
     });
     if (existing) throw new BadRequestException('You have already reviewed this product');
 
+    // Only people who actually ordered the product (and didn't cancel it) can rate it.
+    const bought = await this.prisma.orderItem.findFirst({
+      where: { productId: dto.productId, order: { userId, status: { notIn: ['CANCELLED', 'REFUNDED'] } } },
+      select: { id: true },
+    });
+    if (!bought) throw new BadRequestException('You can review a product after you have ordered it.');
+
     const review = await this.prisma.review.create({
       data: {
         productId: dto.productId,

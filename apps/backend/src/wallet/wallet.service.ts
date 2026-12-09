@@ -91,7 +91,7 @@ export class WalletService {
       creditLimit,
       availableCredit: Math.max(0, availableCredit),
       outstanding,
-      limitReached: availableCredit <= 0,
+      limitReached: availableCredit <= 0 && balance < 0,
     };
   }
 
@@ -111,7 +111,7 @@ export class WalletService {
       creditLimit,
       availableCredit: Math.max(0, availableCredit),
       outstanding,
-      limitReached: availableCredit <= 0,
+      limitReached: availableCredit <= 0 && balance < 0,
     };
   }
 

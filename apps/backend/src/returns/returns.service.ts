@@ -32,6 +32,18 @@ export class ReturnsService {
   ) {}
 
   async create(userId: string, data: { orderId: string; reason: string; notes?: string; type?: ReturnType; items: { orderItemId: string; quantity: number; reason?: string }[] }) {
+    if (!data.reason || !String(data.reason).trim()) throw new BadRequestException('Please give a reason for the request.');
+    if (String(data.reason).length > 500 || (data.notes && String(data.notes).length > 2000)) throw new BadRequestException('Reason or notes are too long.');
+    if (data.type && !(Object.values(ReturnType) as string[]).includes(data.type)) throw new BadRequestException('Invalid request type.');
+    if (!Array.isArray(data.items) || data.items.length === 0) throw new BadRequestException('Select at least one item.');
+    const seen = new Set<string>();
+    for (const it of data.items) {
+      if (!it || typeof it.orderItemId !== 'string') throw new BadRequestException('Invalid item.');
+      if (!Number.isInteger(it.quantity) || it.quantity < 1) throw new BadRequestException('Quantity must be a whole number of 1 or more.');
+      if (seen.has(it.orderItemId)) throw new BadRequestException('The same item is listed twice.');
+      seen.add(it.orderItemId);
+    }
+
     const order = await this.prisma.order.findUnique({
       where: { id: data.orderId },
       include: { items: { include: { product: { select: { id: true, title: true, thumbnail: true } } } } },
@@ -60,6 +72,19 @@ export class ReturnsService {
       const orderItem = order.items.find((oi) => oi.id === item.orderItemId);
       if (!orderItem) throw new BadRequestException(`Order item ${item.orderItemId} not found in this order`);
       if (item.quantity > orderItem.quantity) throw new BadRequestException(`Return quantity exceeds order quantity for item ${item.orderItemId}`);
+    }
+
+    // Earlier requests (not rejected) already claim part of the order: the total can't exceed what was bought.
+    const earlier = await this.prisma.returnItem.findMany({
+      where: { returnRequest: { orderId: data.orderId, status: { not: ReturnStatus.REJECTED } } },
+      select: { orderItemId: true, quantity: true },
+    });
+    for (const item of data.items) {
+      const orderItem = order.items.find((oi) => oi.id === item.orderItemId)!;
+      const claimed = earlier.filter((e) => e.orderItemId === item.orderItemId).reduce((s, e) => s + e.quantity, 0);
+      if (claimed + item.quantity > orderItem.quantity) {
+        throw new BadRequestException(`Only ${Math.max(0, orderItem.quantity - claimed)} more unit(s) of "${orderItem.product?.title ?? 'this item'}" can be returned — the rest are already in another request.`);
+      }
     }
 
     const returnRequestId = randomUUID();
@@ -162,12 +187,15 @@ export class ReturnsService {
   }
 
   async updateStatus(id: string, status: ReturnStatus, refundAmount?: number, remarks?: string, changedBy?: string) {
+    if (!(Object.values(ReturnStatus) as string[]).includes(status as string)) throw new BadRequestException(`Invalid status. Use one of: ${Object.values(ReturnStatus).join(', ')}`);
+    if (refundAmount !== undefined && refundAmount !== null && (!Number.isFinite(Number(refundAmount)) || Number(refundAmount) < 0)) throw new BadRequestException('Refund amount must be 0 or more.');
     const data: any = { status };
     if (refundAmount !== undefined) data.refundAmount = refundAmount;
     if (remarks !== undefined) data.adminRemarks = remarks ?? null;
 
-    const existing = await this.prisma.returnRequest.findUnique({ where: { id }, include: { rmaTicket: true } });
+    const existing = await this.prisma.returnRequest.findUnique({ where: { id }, include: { rmaTicket: true, order: { select: { totalAmount: true } } } });
     if (!existing) throw new NotFoundException('Return request not found');
+    if (refundAmount !== undefined && refundAmount !== null && Number(refundAmount) > Number(existing.order.totalAmount)) throw new BadRequestException('Refund amount cannot be more than the order total.');
     if (existing.status === ReturnStatus.COMPLETED && status !== ReturnStatus.COMPLETED) {
       throw new BadRequestException('A completed return/replacement cannot be reopened');
     }

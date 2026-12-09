@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Plus, Trash2, X, RotateCcw, ImagePlus } from "lucide-react"
 
 export interface VariantOptionDraft {
@@ -259,6 +259,23 @@ export default function ProductVariantsEditor({
 
   // Image handling: a variant's images are ordered references into the product's image pool.
   const [imageMenu, setImageMenu] = useState<number | null>(null)
+  // The "Add image" menu is position: fixed (not absolute) so the scrolling table wrapper can't clip it
+  // under the last row; it opens upwards when there isn't room below the button.
+  const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number }>({ left: 0, top: 0 })
+  useEffect(() => {
+    if (imageMenu === null) return
+    const close = () => setImageMenu(null)
+    window.addEventListener("scroll", close, true)
+    window.addEventListener("resize", close)
+    return () => { window.removeEventListener("scroll", close, true); window.removeEventListener("resize", close) }
+  }, [imageMenu])
+  const toggleImageMenu = (i: number, btn: HTMLElement) => {
+    if (imageMenu === i) { setImageMenu(null); return }
+    const r = btn.getBoundingClientRect()
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - 216))
+    setMenuPos(window.innerHeight - r.bottom < 140 ? { left, bottom: window.innerHeight - r.top + 4 } : { left, top: r.bottom + 4 })
+    setImageMenu(i)
+  }
   const [picker, setPicker] = useState<{ row: number; picked: string[] } | null>(null)
   const [dragImg, setDragImg] = useState<{ row: number; index: number } | null>(null)
 
@@ -426,7 +443,7 @@ export default function ProductVariantsEditor({
                             <div className="relative">
                               <button
                                 type="button"
-                                onClick={() => setImageMenu(imageMenu === i ? null : i)}
+                                onClick={(e) => toggleImageMenu(i, e.currentTarget)}
                                 className="w-12 h-12 rounded border-2 border-dashed border-gray-300 dark:border-gray-600 flex flex-col items-center justify-center gap-0.5 hover:border-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition text-gray-400 dark:text-gray-500"
                                 aria-haspopup="menu"
                                 aria-expanded={imageMenu === i}
@@ -436,8 +453,8 @@ export default function ProductVariantsEditor({
                               </button>
                               {imageMenu === i && (
                                 <>
-                                  <div className="fixed inset-0 z-10" onClick={() => setImageMenu(null)} />
-                                  <div role="menu" className="absolute left-0 top-full mt-1 z-20 w-52 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg py-1 text-sm">
+                                  <div className="fixed inset-0 z-40" onClick={() => setImageMenu(null)} />
+                                  <div role="menu" style={menuPos} className="fixed z-50 w-52 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg py-1 text-sm">
                                     <button
                                       type="button" role="menuitem"
                                       disabled={pool.length === 0}

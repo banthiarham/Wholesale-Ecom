@@ -38,6 +38,8 @@ export class DeliveryPartnersController {
   @Get()
   @ApiQuery({ name: 'activeOnly', required: false, type: Boolean })
   @ApiOperation({ summary: 'List delivery partners (active by default)' })
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   async findAll(@Query('activeOnly') activeOnly?: string) {
     const active = activeOnly === 'true' || activeOnly === undefined;
     return this.service.findAll(active);
@@ -62,6 +64,8 @@ export class DeliveryPartnersController {
   }
 
   @Get('credential-fields/:code')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiOperation({ summary: 'Get credential field definitions for a built-in provider' })
   async getCredentialFields(@Param('code') code: string) {
     const provider = this.factory.getProvider(code);
@@ -84,11 +88,16 @@ export class DeliveryPartnersController {
 
   @Get(':id')
   @ApiOperation({ summary: 'Get delivery partner by ID' })
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   async findById(@Param('id') id: string) {
     return this.service.findById(id);
   }
 
+  // Calls the courier's paid API with our credentials: not for anonymous use.
   @Get(':id/serviceability')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiOperation({ summary: 'Check pincode serviceability' })
   async checkServiceability(
     @Param('id') id: string,

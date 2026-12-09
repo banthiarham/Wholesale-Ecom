@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import { Search, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Shield, User, Ban, Trash2, X, Plus, Upload, Download } from "lucide-react"
 import BulkDataModal from "@/components/admin/BulkDataModal"
 import { SkeletonTable } from "@/components/admin/Skeleton"
+import UsersTabs from "@/components/admin/UsersTabs"
 import { getContrastTextColor } from "@/lib/utils"
 import { ListFilterBar, type FilterField, type FilterValues } from "@/components/admin/ListFilters"
 
@@ -331,6 +332,7 @@ export default function AdminUsersPage() {
 
   return (
     <div className="space-y-4">
+      <UsersTabs />
       <div className="flex items-center justify-between">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-gray-500" size={16} />

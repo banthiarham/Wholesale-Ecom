@@ -6,13 +6,22 @@ export class CategoriesService {
   constructor(private prisma: PrismaService) {}
 
   async findAll(activeOnly = true) {
-    return this.prisma.category.findMany({
+    const categories = await this.prisma.category.findMany({
       where: activeOnly ? { isActive: true } : undefined,
       orderBy: { rank: 'asc' },
-      include: {
-        _count: { select: { products: { where: { status: 'PUBLISHED' } } } },
-      },
     });
+    // A product counts for its primary category AND every extra category it's listed in.
+    const published = await this.prisma.product.findMany({
+      where: { status: 'PUBLISHED' },
+      select: { categoryId: true, categories: { select: { id: true } } },
+    });
+    const counts = new Map<string, number>();
+    for (const p of published) {
+      const ids = new Set<string>(p.categories.map((c) => c.id));
+      if (p.categoryId) ids.add(p.categoryId);
+      for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return categories.map((c) => ({ ...c, _count: { products: counts.get(c.id) ?? 0 } }));
   }
 
   async findTree() {

@@ -76,7 +76,7 @@ export default function ProductRuleBadge({
       <div className="flex flex-wrap items-center gap-1">
         <span className={`inline-flex items-center gap-1 ${sizeClasses} rounded-full bg-gray-100 text-gray-600 font-medium`}>
           <EyeOff size={iconSize} />
-          Login for pricing
+          {typeof window !== "undefined" && localStorage.getItem("token") ? "Price on request" : "Login for pricing"}
         </span>
         {customBadgeNodes}
       </div>

@@ -17,8 +17,27 @@ const nextConfig = {
   // Emits a self-contained server bundle (.next/standalone) so the production
   // image only needs the traced dependencies rather than a full node_modules.
   output: "standalone",
+  poweredByHeader: false,
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+        ],
+      },
+    ]
+  },
   async rewrites() {
     return [
+      {
+        // Pages that call the versioned API path directly (bulk uploads) — must come before the /api rule below.
+        source: "/api/v1/:path*",
+        destination: `${apiOrigin}/api/v1/:path*`,
+      },
       {
         source: "/api/:path*",
         destination: `${apiOrigin}/api/v1/:path*`,

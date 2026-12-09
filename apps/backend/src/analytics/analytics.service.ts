@@ -6,7 +6,8 @@ export class AnalyticsService {
   constructor(private prisma: PrismaService) {}
 
   async getSalesOverview(startDate?: string, endDate?: string) {
-    const where = this.buildDateFilter(startDate, endDate);
+    // Cancelled / refunded orders aren't revenue.
+    const where = { ...this.buildDateFilter(startDate, endDate), status: { notIn: ['CANCELLED', 'REFUNDED'] as any } };
     const [totalOrders, totalRevenue, totalProductsSold, avgOrderValue] = await Promise.all([
       this.prisma.order.count({ where }),
       this.prisma.order.aggregate({ where, _sum: { totalAmount: true } }),
@@ -65,7 +66,7 @@ export class AnalyticsService {
   async getBuyerAnalytics(userId: string) {
     const [ordersCount, totalSpent, favoriteCategory] = await Promise.all([
       this.prisma.order.count({ where: { userId } }),
-      this.prisma.order.aggregate({ where: { userId }, _sum: { totalAmount: true } }),
+      this.prisma.order.aggregate({ where: { userId, status: { notIn: ['CANCELLED', 'REFUNDED'] } }, _sum: { totalAmount: true } }),
       this.prisma.orderItem.groupBy({
         by: ['productId'],
         where: { order: { userId } },
@@ -134,7 +135,8 @@ export class AnalyticsService {
 
   async getDeliveryStats() {
     const [totalShipments, trackingRecords, recentEvents] = await Promise.all([
-      this.prisma.order.count({ where: { deliveryPartnerId: { not: null } } }),
+      // Shipped with a partner or tracked by hand: the same set the status breakdown below counts.
+      this.prisma.order.count({ where: { OR: [{ deliveryPartnerId: { not: null } }, { deliveryTracking: { isNot: null } }] } }),
       this.prisma.deliveryTracking.findMany({
         include: { _count: { select: { events: true } } },
       }),

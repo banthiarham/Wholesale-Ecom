@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateRuleDto } from './dto/create-rule.dto';
 import { UpdateRuleDto } from './dto/update-rule.dto';
@@ -29,9 +29,35 @@ export class RulesService {
     return rule;
   }
 
+  private assertRuleDates(start?: string | null, end?: string | null) {
+    const s = start ? new Date(start) : null;
+    const e = end ? new Date(end) : null;
+    if ((s && isNaN(s.getTime())) || (e && isNaN(e.getTime()))) throw new BadRequestException('Start / end date is not a valid date.');
+    if (s && e && e < s) throw new BadRequestException('End date cannot be before the start date.');
+  }
+
+  /**
+   * "Applies to": conditions.roleIds holds role names; none = all customers. Checks every name is a
+   * real role, stores them de-duplicated, and drops an empty list so "all customers" is stored one way.
+   */
+  private async normalizeAudience(conditions: any) {
+    if (!conditions || typeof conditions !== 'object' || !('roleIds' in conditions)) return conditions;
+    const raw = conditions.roleIds;
+    if (raw !== null && raw !== undefined && !Array.isArray(raw)) throw new BadRequestException('Applies to: roles must be a list');
+    const names = [...new Set(((raw as any[]) || []).map((r) => String(r).trim()).filter(Boolean))];
+    const { roleIds: _drop, ...rest } = conditions;
+    if (names.length === 0) return rest;
+    const found = await this.prisma.role.findMany({ where: { name: { in: names } }, select: { name: true } });
+    const missing = names.filter((n) => !found.some((f) => f.name === n));
+    if (missing.length) throw new BadRequestException(`Applies to: unknown role ${missing.map((m) => `"${m}"`).join(', ')}`);
+    return { ...rest, roleIds: names };
+  }
+
   async create(dto: CreateRuleDto, userId?: string, userEmail?: string) {
+    dto.conditions = await this.normalizeAudience(dto.conditions);
     // Validate conditions/actions against the rule type
     await validateRuleConditionsActions(dto.type, dto.conditions, dto.actions);
+    this.assertRuleDates(dto.startDate, dto.endDate);
 
     const duplicate = await this.prisma.dynamicRule.findFirst({
       where: { name: { equals: dto.name, mode: 'insensitive' } },
@@ -71,12 +97,14 @@ export class RulesService {
 
   async update(id: string, dto: UpdateRuleDto, userId?: string, userEmail?: string) {
     const existing = await this.findById(id);
+    if (dto.conditions !== undefined) dto.conditions = await this.normalizeAudience(dto.conditions);
 
     // Validate conditions/actions if type is provided or if conditions/actions are being updated
     const effectiveType = dto.type || existing.type;
     const effectiveConditions = dto.conditions !== undefined ? dto.conditions : existing.conditions;
     const effectiveActions = dto.actions !== undefined ? dto.actions : existing.actions;
     await validateRuleConditionsActions(effectiveType as any, effectiveConditions, effectiveActions);
+    this.assertRuleDates(dto.startDate ?? existing.startDate?.toISOString(), dto.endDate ?? existing.endDate?.toISOString());
 
     if (dto.name !== undefined && dto.name.toLowerCase() !== existing.name.toLowerCase()) {
       const duplicate = await this.prisma.dynamicRule.findFirst({

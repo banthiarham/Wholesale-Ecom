@@ -84,6 +84,8 @@ type RuleForm = {
   endDate: string
   badgeLabel: string
   badgeColor: string
+  /** Who the rule applies to: everyone, or only the roles in conditions.roleIds. */
+  audience: "all" | "roles"
 }
 
 // Several action selects (discountType, shippingType, chargeType) show a visual
@@ -150,6 +152,7 @@ const REQUIRED_FIELDS: Record<string, { path: "conditions" | "actions"; key: str
 function validateRuleForm(form: RuleForm): string[] {
   const errors: string[] = []
   if (!form.name.trim()) errors.push("Rule Name is required")
+  if (form.audience === "roles" && !(form.conditions.roleIds?.length > 0)) errors.push("Applies to: choose at least one role, or pick All customers")
 
   for (const f of REQUIRED_FIELDS[form.type] || []) {
     const val = form[f.path]?.[f.key]
@@ -174,6 +177,7 @@ const emptyForm = (): RuleForm => ({
   endDate: "",
   badgeLabel: "",
   badgeColor: "#7c3aed",
+  audience: "all",
 })
 
 function ConditionsActionsFields({ form, setForm, products, categories, roles }: { form: RuleForm; setForm: React.Dispatch<React.SetStateAction<RuleForm>>; products: Product[]; categories: Category[]; roles: { id: string; name: string; label: string; color: string | null }[] }) {
@@ -185,7 +189,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
 
   const productItems = products.map((p) => ({ id: p.id, label: p.title }))
   const categoryItems = categories.map((cat) => ({ id: cat.id, label: cat.name }))
-  const roleItems = roles.map((r) => ({ id: r.name, label: r.label }))
 
   const productMultiSelect = (label: string, selectedIds: string[], onChange: (ids: string[]) => void, maxSelections?: number) => (
     <MultiSelect
@@ -210,15 +213,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
     />
   )
 
-  const roleMultiSelect = (label: string, selectedIds: string[], onChange: (ids: string[]) => void) => (
-    <MultiSelect
-      label={label}
-      items={roleItems}
-      selectedIds={selectedIds}
-      onChange={onChange}
-      mode="inline"
-    />
-  )
 
   const discountFields = (showProductCat = true, showMinQty = false) => (
     <>
@@ -411,7 +405,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
         <>
           {productMultiSelect("Products (optional)", c.productIds || [], (ids) => updateC("productIds", ids))}
           {categoryMultiSelect("Categories (optional)", c.categoryIds || [], (ids) => updateC("categoryIds", ids))}
-          {roleMultiSelect("Restricted Roles", c.roleIds || [], (ids) => updateC("roleIds", ids))}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Restriction Type</label>
             <input type="text" value={a.restrictionType || ""} onChange={(e) => updateA("restrictionType", e.target.value || undefined)} placeholder="e.g. REGION_BLOCK" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
@@ -487,7 +480,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
         <>
           {productMultiSelect("Products", c.productIds || [], (ids) => updateC("productIds", ids))}
           {categoryMultiSelect("Categories (optional)", c.categoryIds || [], (ids) => updateC("categoryIds", ids))}
-          {roleMultiSelect("Apply to Roles", c.roleIds || [], (ids) => updateC("roleIds", ids))}
         </>
       )
 
@@ -510,7 +502,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Min Order Amount (₹)</label>
             <input type="number" step="0.01" value={c.minOrderAmount || ""} onChange={(e) => updateC("minOrderAmount", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 0 (no minimum)" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
           </div>
-          {roleMultiSelect("Apply to Roles (optional)", c.roleIds || [], (ids) => updateC("roleIds", ids))}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Points per Unit</label>
             <input type="number" value={a.pointsPerUnit ?? ""} onChange={(e) => updateA("pointsPerUnit", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 10" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
@@ -542,7 +533,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
     case "LOYALTY_FIRST_ORDER_BONUS":
       return (
         <>
-          {roleMultiSelect("Apply to Roles (optional)", c.roleIds || [], (ids) => updateC("roleIds", ids))}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Bonus Points</label>
             <input type="number" value={a.bonusPoints ?? ""} onChange={(e) => updateA("bonusPoints", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 100" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
@@ -554,7 +544,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
     case "LOYALTY_REVIEW_BONUS":
       return (
         <>
-          {roleMultiSelect("Apply to Roles (optional)", c.roleIds || [], (ids) => updateC("roleIds", ids))}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Min Rating (1-5, optional)</label>
             <input type="number" min="1" max="5" value={c.minRating || ""} onChange={(e) => updateC("minRating", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 3" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
@@ -570,7 +559,6 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
     case "LOYALTY_REFERRAL_BONUS":
       return (
         <>
-          {roleMultiSelect("Apply to Roles (optional)", c.roleIds || [], (ids) => updateC("roleIds", ids))}
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Min Order Amount for Referred User (₹, optional)</label>
             <input type="number" step="0.01" value={c.minOrderAmount || ""} onChange={(e) => updateC("minOrderAmount", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 500" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
@@ -707,6 +695,7 @@ export default function AdminRulesPage() {
       endDate: r.endDate ? new Date(r.endDate).toISOString().slice(0, 10) : "",
       badgeLabel: r.badgeLabel || "",
       badgeColor: r.badgeColor || "#7c3aed",
+      audience: Array.isArray((r.conditions as any)?.roleIds) && (r.conditions as any).roleIds.length > 0 ? "roles" : "all",
     })
     setShowForm(true)
   }
@@ -734,7 +723,10 @@ export default function AdminRulesPage() {
       description: form.description || null,
       priority: Number(form.priority) || 0,
       isActive: form.isActive,
-      conditions: form.conditions,
+      conditions: (() => {
+        const { roleIds, ...rest } = form.conditions
+        return form.audience === "roles" ? { ...rest, roleIds } : rest
+      })(),
       actions: form.actions,
       startDate: form.startDate ? new Date(form.startDate).toISOString() : null,
       endDate: form.endDate ? new Date(form.endDate).toISOString() : null,
@@ -785,7 +777,7 @@ export default function AdminRulesPage() {
 
   const getTypeLabel = (type: string) => RULE_TYPES.find((r) => r.value === type)?.label || type
 
-  if (loading) return <SkeletonTable rows={4} cols={6} />
+  if (loading) return <SkeletonTable rows={4} cols={7} />
 
   return (
     <div className="space-y-6">
@@ -819,7 +811,7 @@ export default function AdminRulesPage() {
 
           <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <input required placeholder="Rule Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
-            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value, ...defaultsForType(e.target.value) })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
+            <select value={form.type} onChange={(e) => { const d = defaultsForType(e.target.value); setForm({ ...form, type: e.target.value, ...d, conditions: { ...d.conditions, ...(form.conditions.roleIds ? { roleIds: form.conditions.roleIds } : {}) } }) }} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500">
               {RULE_TYPES.map((rt) => <option key={rt.value} value={rt.value}>{rt.label}</option>)}
             </select>
             <input placeholder="Description (optional)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
@@ -837,6 +829,31 @@ export default function AdminRulesPage() {
                 <input type="color" value={form.badgeColor} onChange={(e) => setForm({ ...form, badgeColor: e.target.value })} disabled={!form.badgeLabel.trim()} className="w-10 h-10 rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer disabled:opacity-50" />
                 <span className="text-xs text-gray-400 dark:text-gray-500">Shown on the product card wherever this rule applies</span>
               </div>
+            </div>
+
+            <div className="col-span-full border-t border-gray-100 dark:border-gray-800 pt-4 mt-2">
+              <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1">Applies to</h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">Who this rule is for. Guests and customers without a matching role never get a role-only rule.</p>
+              <div className="flex flex-wrap gap-3 mb-3">
+                {([["all", "All customers"], ["roles", "Specific roles only"]] as const).map(([value, label]) => (
+                  <label key={value} className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm cursor-pointer ${form.audience === value ? "border-primary-500 bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300" : "border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300"}`}>
+                    <input type="radio" name="rule-audience" value={value} checked={form.audience === value} onChange={() => setForm((f) => ({ ...f, audience: value }))} className="accent-primary-600" />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              {form.audience === "roles" && (
+                <div className="max-w-xl">
+                  <MultiSelect
+                    label="Roles"
+                    items={roles.map((r) => ({ id: r.name, label: r.label }))}
+                    selectedIds={form.conditions.roleIds || []}
+                    onChange={(ids) => setForm((f) => ({ ...f, conditions: { ...f.conditions, roleIds: ids } }))}
+                    mode="inline"
+                  />
+                  {roles.length === 0 && <p className="text-xs text-amber-600 mt-1">No roles yet. Create them under Roles first.</p>}
+                </div>
+              )}
             </div>
 
             <div className="col-span-full border-t border-gray-100 dark:border-gray-800 pt-4 mt-2">
@@ -864,6 +881,7 @@ export default function AdminRulesPage() {
               <tr>
                 <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Name</th>
                 <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Type</th>
+                <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Applies to</th>
                 <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Priority</th>
                 <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Dates</th>
                 <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Status</th>
@@ -875,6 +893,16 @@ export default function AdminRulesPage() {
                 <tr key={r.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
                   <td className="px-4 py-3"><div className="font-medium text-gray-900 dark:text-gray-100">{r.name}</div>{r.description && <div className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{r.description}</div>}</td>
                   <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-medium ${TYPE_COLORS[r.type] || "bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-400"}`}>{getTypeLabel(r.type)}</span></td>
+                  <td className="px-4 py-3">
+                    {Array.isArray(r.conditions?.roleIds) && r.conditions.roleIds.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {r.conditions.roleIds.map((name: string) => {
+                          const role = roles.find((x) => x.name === name)
+                          return <span key={name} className="px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300" style={role?.color ? { backgroundColor: role.color + "22", color: role.color } : undefined}>{role?.label || name}</span>
+                        })}
+                      </div>
+                    ) : <span className="text-xs text-gray-500 dark:text-gray-400">All customers</span>}
+                  </td>
                   <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{r.priority}</td>
                   <td className="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">{r.startDate ? new Date(r.startDate).toLocaleDateString() : "—"} {r.endDate ? `→ ${new Date(r.endDate).toLocaleDateString()}` : ""}</td>
                   <td className="px-4 py-3">

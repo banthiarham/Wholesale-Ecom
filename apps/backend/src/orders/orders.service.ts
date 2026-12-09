@@ -60,9 +60,9 @@ export class OrdersService {
     // Split into CGST/SGST/IGST per matched rule (see RulesEngineService.evaluateTaxRule) —
     // cgst+sgst+igst always equals the same total the old flat `taxRate`-based sum produced,
     // GST is never charged twice on top of its own components.
-    const cgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + (subtotal * tax.cgstRate) / 100, 0);
-    const sgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + (subtotal * tax.sgstRate) / 100, 0);
-    const igstAmount = ruleResult.taxes.reduce((sum, tax) => sum + (subtotal * tax.igstRate) / 100, 0);
+    const cgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.cgstRate) / 100, 0);
+    const sgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.sgstRate) / 100, 0);
+    const igstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.igstRate) / 100, 0);
     const taxAmount = cgstAmount + sgstAmount + igstAmount;
     // Rule extra charges have no column of their own; they are billed with shipping (and listed in the order notes).
     const shippingAmount = (ruleResult.shipping?.cost ?? 0) + extraCharges;
@@ -125,7 +125,18 @@ export class OrdersService {
     }
   }
 
-  async createFromCart(userId: string, cartId: string, data: { shippingAddress: any; billingAddress?: any; notes?: string; couponCode?: string; bankOfferId?: string; paymentMethod?: string }) {
+  /** Built-in payment methods; anything else must be a gateway an admin has configured. */
+  private static readonly BUILT_IN_PAYMENT_METHODS = ['COD', 'BANK_TRANSFER', 'UPI', 'WALLET', 'ONLINE'];
+
+  private async assertKnownPaymentMethod(method?: string) {
+    if (!method || OrdersService.BUILT_IN_PAYMENT_METHODS.includes(method)) return;
+    const gateway = await this.prisma.paymentGateway.findFirst({ where: { provider: method, isActive: true } });
+    if (!gateway) throw new BadRequestException('Select a valid payment method.');
+  }
+
+  async createFromCart(userId: string, cartId: string, data: { shippingAddress: any; billingAddress?: any; notes?: string; couponCode?: string; bankOfferId?: string; paymentMethod?: string; loyaltyCredit?: number }) {
+    if (!data.shippingAddress) throw new BadRequestException('Shipping address is required');
+    await this.assertKnownPaymentMethod(data.paymentMethod);
     // Offline payment methods can be switched off by the admin (Payment Gateways); refuse orders that still try to use one.
     if (data.paymentMethod === 'UPI' && !(await this.prisma.paymentGateway.findFirst({ where: { provider: 'UPI', isActive: true } }))) {
       throw new BadRequestException('UPI is currently unavailable. Please choose another payment method.');
@@ -145,7 +156,9 @@ export class OrdersService {
       include: { items: { include: { product: true, variant: true } } },
     });
 
-    if (!cart || cart.items.length === 0) {
+    // A cart can only be ordered by the person it belongs to. The same message as an empty cart is
+    // used so another user's cart ids can't be probed.
+    if (!cart || cart.items.length === 0 || cart.userId !== userId) {
       throw new BadRequestException('Cart is empty');
     }
 
@@ -178,13 +191,15 @@ export class OrdersService {
     const subtotal = totalAmount;
 
     // Enforce dynamic rules before creating the order
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    // roleRel is needed: rules target a buyer's role by name (e.g. "retailer"), not the BUYER/DISTRIBUTOR enum.
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { roleRel: true } });
     const cartItemsContext: CartItemContext[] = cart.items.filter((item: any) => item.metadata?.bogo !== true).map((item) => ({
       productId: item.productId,
       categoryId: item.product?.categoryId || undefined,
       quantity: item.quantity,
       unitPrice: Number(item.unitPrice),
       offerChoice: ((item as any).metadata as any)?.offerChoice || undefined,
+      isPackage: !!((item as any).packageGroupId || ((item as any).metadata as any)?.packageId),
     }));
 
     const ruleResult = await this.rulesEnforcement.enforceOrderRules({
@@ -295,6 +310,28 @@ export class OrdersService {
 
     const breakdown = await this.computeAmountBreakdown(subtotal, couponDiscount + bankOfferDiscount + ruleDiscount, ruleResult, ruleAdjustments.extraCharges);
 
+    // Loyalty wallet credit (earned cashback / redeemed points) the customer chose to spend: never more than
+    // they hold, and never more than the order costs. It is shown as part of the order's discount.
+    let loyaltyCreditUsed = 0;
+    if (data.loyaltyCredit && data.loyaltyCredit > 0) {
+      const acct = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
+      loyaltyCreditUsed = Math.max(0, Math.min(Math.round(data.loyaltyCredit * 100) / 100, Number(acct?.walletBalance ?? 0), Number(breakdown.totalAmount)));
+      if (loyaltyCreditUsed > 0) {
+        breakdown.discountAmount += loyaltyCreditUsed;
+        breakdown.totalAmount = Math.round((Number(breakdown.totalAmount) - loyaltyCreditUsed) * 100) / 100;
+      }
+    }
+
+    // Paying from the wallet: refuse up front when the available balance (balance + credit limit)
+    // doesn't cover the order, so no unpaid order is left behind.
+    if (data.paymentMethod === 'WALLET') {
+      const wallet = await this.prisma.wallet.findUnique({ where: { userId } });
+      const available = wallet ? Number(wallet.balance) + Number(wallet.creditLimit) : 0;
+      if (!wallet || available < Number(breakdown.totalAmount)) {
+        throw new BadRequestException('Insufficient wallet balance. Please choose another payment method.');
+      }
+    }
+
     const order = await this.prisma.order.create({
       data: {
         userId,
@@ -318,6 +355,45 @@ export class OrdersService {
         user: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
     });
+
+    // Take the loyalty credit off the customer's balance (guarded so two parallel orders can't both spend it).
+    if (loyaltyCreditUsed > 0) {
+      const taken = await this.prisma.loyaltyAccount.updateMany({
+        where: { userId, walletBalance: { gte: loyaltyCreditUsed } },
+        data: { walletBalance: { decrement: loyaltyCreditUsed } },
+      });
+      if (taken.count === 0) {
+        await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
+        throw new BadRequestException('Your wallet credit is no longer available. Please try again.');
+      }
+      const acct = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
+      await this.prisma.loyaltyTransaction.create({
+        data: { accountId: acct!.id, type: 'CREDIT_USED', points: 0, amount: loyaltyCreditUsed, description: `Wallet credit used on order ${order.orderNumber.slice(0, 8).toUpperCase()} [order ${order.id}]` },
+      });
+    }
+
+    // Wallet payment: debit the wallet and record the captured payment together, on the server —
+    // the amount is the order's own total, never a figure sent by the browser.
+    if (data.paymentMethod === 'WALLET') {
+      try {
+        await this.prisma.$transaction(async (tx) => {
+          const rows = await tx.$queryRaw<{ id: string; balance: any; creditLimit: any }[]>`SELECT "id", "balance", "creditLimit" FROM "Wallet" WHERE "userId" = ${userId} FOR UPDATE`;
+          const w = rows[0];
+          const amount = Number(order.totalAmount);
+          if (!w || Number(w.balance) + Number(w.creditLimit) < amount) throw new BadRequestException('Insufficient wallet balance');
+          const newBalance = Number(w.balance) - amount;
+          await tx.walletTransaction.create({
+            data: { walletId: w.id, type: 'DEBIT', amount, balance: newBalance, description: `Payment for order ${order.orderNumber.slice(0, 8)}`, referenceId: order.id },
+          });
+          await tx.wallet.update({ where: { id: w.id }, data: { balance: newBalance } });
+          await tx.payment.create({ data: { orderId: order.id, provider: 'WALLET', amount, status: PaymentStatus.CAPTURED } });
+        });
+      } catch (err) {
+        // Funds vanished between the check and the debit: don't leave an unpaid wallet order behind.
+        await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
+        throw err;
+      }
+    }
 
     // Increment coupon usage if applied
     if (appliedCoupon) {
@@ -381,7 +457,7 @@ export class OrdersService {
   }
 
   async createFromBulk(userId: string, items: { productId: string; quantity: number }[], data: { shippingAddress?: any; notes?: string }) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { roleRel: true } });
     if (!user) throw new NotFoundException(`User ${userId} not found`);
 
     const orderItemsData: { productId: string; quantity: number; unitPrice: number; totalPrice: number }[] = [];
@@ -392,7 +468,8 @@ export class OrdersService {
       const product = await this.prisma.product.findUnique({ where: { id: item.productId } });
       if (!product) { errors.push(`Product ${item.productId} not found`); continue; }
       if (product.status !== 'PUBLISHED') { errors.push(`Product "${product.title}" is not available`); continue; }
-      if (product.moq > item.quantity) { errors.push(`Product "${product.title}" requires minimum order quantity of ${product.moq}`); continue; }
+      const moq = (await this.pricingService.getRoleMoq(product.id, userId)) ?? product.moq;
+      if (moq > item.quantity) { errors.push(`Product "${product.title}" requires minimum order quantity of ${moq}`); continue; }
       if (product.manageInventory && product.inventoryQuantity < item.quantity) {
         errors.push(`Product "${product.title}" has only ${product.inventoryQuantity} in stock`);
         continue;
@@ -509,7 +586,7 @@ export class OrdersService {
     const order = await this.prisma.order.findUnique({
       where: { id },
       include: {
-        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true } } } },
+        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true, hsnCode: true } } } },
         payment: { include: { refunds: { orderBy: { createdAt: 'desc' } }, receipts: { orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }] } } },
         user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true, companyName: true, gstin: true } },
         deliveryPartner: true,
@@ -756,7 +833,7 @@ export class OrdersService {
     const offersByProduct = new Map<string, Awaited<ReturnType<RulesEngineService['getProductOffers']>>>();
     for (const pid of totalQty.keys()) {
       const choice = valid.find((l) => l.productId === pid && l.offerChoice)?.offerChoice;
-      offersByProduct.set(pid, await this.rulesEngine.getProductOffers({ productId: pid, quantity: totalQty.get(pid), offerChoice: choice }));
+      offersByProduct.set(pid, await this.rulesEngine.getProductOffers({ productId: pid, quantity: totalQty.get(pid), offerChoice: choice, userRole }));
     }
 
     let vi = 0;
@@ -813,25 +890,27 @@ export class OrdersService {
 
   /** GST rates (% of subtotal) and the default shipping charge the rules give an admin-made order for this customer / state. */
   async adminPricingRules(userId: string, state: string | undefined, items: { productId: string; quantity: number; unitPrice: number }[]) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { roleRel: true } });
     if (!user) throw new NotFoundException('Customer not found');
     const subtotal = items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
     const ruleResult = await this.rulesEnforcement.evaluate({
       userId: user.id,
-      userRole: (user as any)?.effectiveRole || user?.role || undefined,
+      userRole: (user as any)?.effectiveRole || (user as any)?.roleRel?.name || user?.role || undefined,
       cartItems: items.map((r) => ({ productId: r.productId, quantity: r.quantity, unitPrice: r.unitPrice })),
       subtotal,
       shippingRegion: state || undefined,
       sellerState: await this.getSellerState(),
     });
-    const pct = (key: 'cgstRate' | 'sgstRate' | 'igstRate') => ruleResult.taxes.reduce((sum, t: any) => sum + (t[key] || 0), 0);
+    // Effective % of the whole subtotal: a scoped rule only taxes its own items, so its rate counts in proportion.
+    const pct = (key: 'cgstRate' | 'sgstRate' | 'igstRate') =>
+      subtotal > 0 ? ruleResult.taxes.reduce((sum, t: any) => sum + ((t.base ?? subtotal) * (t[key] || 0)) / subtotal, 0) : 0;
     return {
       rates: { cgst: pct('cgstRate'), sgst: pct('sgstRate'), igst: pct('igstRate') },
       shipping: ruleResult.shipping?.cost ?? 0,
     };
   }
 
-  async adminCreateOrder(adminId: string, dto: AdminCreateOrderDto) {
+  async adminCreateOrder(adminId: string, dto: AdminCreateOrderDto, opts: { paymentProvider?: string } = {}) {
     const user = await this.prisma.user.findUnique({ where: { id: dto.userId } });
     if (!user) throw new NotFoundException('Customer not found');
 
@@ -862,7 +941,7 @@ export class OrdersService {
         invoiceNumber: dto.invoiceNumber?.trim() || null,
         items: { create: rows.map(({ id: _id, ...r }) => r) },
         // Every order carries a payment record so its status can be tracked and changed; admin-made orders start as Cash on Delivery.
-        payment: { create: { provider: 'COD', amount: amounts.totalAmount, status: PaymentStatus.PENDING } },
+        payment: { create: { provider: opts.paymentProvider || 'COD', amount: amounts.totalAmount, status: PaymentStatus.PENDING } },
       },
     });
 
@@ -975,9 +1054,35 @@ export class OrdersService {
     return this.findById(id);
   }
 
+  /**
+   * Orders move forward through PENDING → CONFIRMED → PROCESSING → SHIPPED → DELIVERED (steps may be
+   * skipped, never reversed) and can be CANCELLED while still open. DELIVERED / CANCELLED / REFUNDED are
+   * final; returns and refunds have their own flows.
+   */
+  private static readonly STATUS_RANK: Record<string, number> = { PENDING: 0, CONFIRMED: 1, PROCESSING: 2, SHIPPED: 3, DELIVERED: 4 };
+
+  private assertStatusTransition(from: OrderStatus, to: OrderStatus) {
+    if (from === to) return;
+    const rank = OrdersService.STATUS_RANK;
+    if (from === 'DELIVERED' || from === 'CANCELLED' || from === 'REFUNDED') {
+      throw new BadRequestException(`This order is ${from.toLowerCase()} and its status can no longer be changed.`);
+    }
+    if (to === 'CANCELLED') return;
+    if (to === 'REFUNDED') throw new BadRequestException('Orders are marked refunded through the refund flow.');
+    if (rank[to] < rank[from]) {
+      throw new BadRequestException(`An order can't move back from ${from} to ${to}.`);
+    }
+  }
+
   async updateStatus(id: string, status: OrderStatus) {
+    if (!(Object.values(OrderStatus) as string[]).includes(status as string)) {
+      throw new BadRequestException(`Invalid status. Use one of: ${Object.values(OrderStatus).join(', ')}`);
+    }
     const before = await this.prisma.order.findUnique({ where: { id }, select: { status: true } });
     if (!before) throw new NotFoundException('Order not found');
+    this.assertStatusTransition(before.status, status);
+    // Setting the status an order already has is a no-op: it must not re-run stock, payment, notification or loyalty side effects.
+    if (before.status === status) return this.findById(id) as any;
     const order = await this.prisma.order.update({
       where: { id },
       data: { status, ...(status === 'DELIVERED' ? { deliveredAt: new Date() } : {}) },
@@ -1002,6 +1107,9 @@ export class OrdersService {
     }
 
     await this.notifyOrderStatus(order.userId, order.id, order.orderNumber, status);
+    if (status === 'CANCELLED') {
+      await this.loyaltyEarningService.restoreOrderCredit(order.userId, order.id).catch((e) => this.logger.error(`Failed to restore wallet credit for ${order.id}: ${e.message}`));
+    }
 
     // Award loyalty points on delivery
     if (status === 'DELIVERED') {
@@ -1042,10 +1150,9 @@ export class OrdersService {
 
     if (data.deliveryPartnerId) {
       const partner = await this.prisma.deliveryPartner.findUnique({ where: { id: data.deliveryPartnerId } });
-      if (partner) {
-        updateData.deliveryPartnerId = data.deliveryPartnerId;
-        updateData.carrier = partner.name;
-      }
+      if (!partner) throw new NotFoundException('Delivery partner not found');
+      updateData.deliveryPartnerId = data.deliveryPartnerId;
+      updateData.carrier = partner.name;
     } else if (data.carrier !== undefined) {
       updateData.carrier = data.carrier;
     }
@@ -1054,7 +1161,7 @@ export class OrdersService {
       where: { id },
       data: updateData,
       include: {
-        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true } } } },
+        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true, hsnCode: true } } } },
         payment: true,
         user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
         deliveryPartner: true,
@@ -1078,6 +1185,10 @@ export class OrdersService {
     if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
       throw new BadRequestException('Cannot cancel this order');
     }
+    // Buyers can cancel until the goods leave the warehouse; after that it's a return (admins use the status control).
+    if (userId && (order.status === OrderStatus.SHIPPED || order.status === OrderStatus.REFUNDED)) {
+      throw new BadRequestException('This order has already shipped and can no longer be cancelled. Please request a return once it arrives.');
+    }
 
     const updated = await this.prisma.order.update({
       where: { id },
@@ -1089,6 +1200,7 @@ export class OrdersService {
     });
 
     await this.notifyOrderStatus(updated.userId, updated.id, updated.orderNumber, OrderStatus.CANCELLED);
+    await this.loyaltyEarningService.restoreOrderCredit(updated.userId, updated.id).catch((e) => this.logger.error(`Failed to restore wallet credit for ${updated.id}: ${e.message}`));
 
     // Release reserved inventory (or put shipped units back)
     try {
@@ -1175,6 +1287,12 @@ export class OrdersService {
     if (finalOrderStatus !== order.status) {
       await this.prisma.order.update({ where: { id: orderId }, data: { status: finalOrderStatus } });
     }
+    // A refunded order no longer counts for loyalty: take back the points it earned.
+    try {
+      await this.loyaltyEarningService.reverseOrderPoints(order.userId, order.id);
+    } catch (err) {
+      this.logger.error(`Failed to reverse loyalty points for order ${order.id}: ${err.message}`);
+    }
     await this.notifyOrderStatus(order.userId, order.id, order.orderNumber, finalOrderStatus);
     return this.findById(orderId);
   }
@@ -1212,7 +1330,16 @@ export class OrdersService {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
 
+    if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.REFUNDED) {
+      throw new BadRequestException(`This order is ${order.status.toLowerCase()}; tracking can no longer be updated`);
+    }
+
     let tracking = await this.prisma.deliveryTracking.findUnique({ where: { orderId } });
+
+    // Delivered and returned are final: a later scan must not move the parcel (or the order) backwards.
+    if (tracking && (tracking.status === DeliveryStatus.DELIVERED || tracking.status === DeliveryStatus.RETURNED)) {
+      throw new BadRequestException(`This shipment is already ${tracking.status.toLowerCase()}`);
+    }
 
     if (!tracking) {
       tracking = await this.prisma.deliveryTracking.create({

@@ -153,11 +153,30 @@ export async function validateRuleConditionsActions(
       await validateOrReject(instance, {
         whitelist: true,
         forbidNonWhitelisted: false,
+        // Some rule types (hide product, hide price, payment-method quantity) take no actions: their DTO has no
+        // fields, which class-validator otherwise rejects as "an unknown value was passed to the validate function".
+        forbidUnknownValues: false,
       });
     } catch (errors) {
       throw new BadRequestException(
         `Invalid actions for rule type "${type}": ${formatValidationErrors(errors as ValidationError[])}`,
       );
+    }
+  }
+
+  // Sanity limits the field-level decorators can't express.
+  const a = actions || {};
+  const pct = (v: any, label: string) => {
+    if (v !== undefined && v !== null && Number(v) > 100) {
+      throw new BadRequestException(`Invalid actions for rule type "${type}": ${label} cannot be more than 100%`);
+    }
+  };
+  if (a.discountType === 'PERCENTAGE') pct(a.discountValue, 'a percentage discount');
+  if (Array.isArray(a.tiers)) for (const t of a.tiers) if (t?.discountType === 'PERCENTAGE') pct(t.discountValue, 'a tier percentage discount');
+  if (type === ('TAX_RULE' as DynamicRuleType)) pct(a.taxRate, 'the tax rate');
+  for (const k of ['pointsPerUnit', 'bonusPoints', 'referrerPoints', 'referredPoints']) {
+    if (a[k] !== undefined && (!Number.isInteger(Number(a[k])) || Number(a[k]) < 0)) {
+      throw new BadRequestException(`Invalid actions for rule type "${type}": ${k} must be a whole number of 0 or more`);
     }
   }
 }

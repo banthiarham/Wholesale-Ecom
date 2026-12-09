@@ -20,6 +20,9 @@ interface CartItem {
 interface Totals { subtotal: number; itemCount: number; tax: number; shipping: number; couponDiscount: number; couponApplied: string | null; total: number }
 interface CartData { cart: { id: string; items: CartItem[] }; totals: Totals }
 
+/** A line that belongs to a configured package: priced by the package, so product offers don't apply to it. */
+const isPackageLine = (item: any) => !!(item?.packageGroupId || item?.metadata?.packageId)
+
 export default function CartPage() {
   const [data, setData] = useState<CartData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -115,13 +118,13 @@ export default function CartPage() {
 
   const totals = data?.totals ?? { subtotal: 0, itemCount: 0, tax: 0, shipping: 0, total: 0 }
 
-  const ruleProductSavings = (data?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true).reduce((sum, item) => {
+  const ruleProductSavings = (data?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true && !isPackageLine(item)).reduce((sum, item) => {
     const disc = ruleProductDiscountMap.get(item.product.id); if (!disc) return sum
     return sum + disc.discountAmount * item.quantity
   }, 0)
   const ruleCartSavings = cartDiscount?.discountAmount ?? 0
   const paymentSavings = paymentMethodDiscount?.discountAmount ?? 0
-  const qtyDiscountSavings = (data?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true).reduce((sum, item) => {
+  const qtyDiscountSavings = (data?.cart.items ?? []).filter((item: any) => item.metadata?.bogo !== true && !isPackageLine(item)).reduce((sum, item) => {
     const qd = qtyDiscountMap.get(item.product.id); if (!qd) return sum
     const applicableTier = [...qd.tiers].sort((a, b) => b.minQty - a.minQty).find(t => item.quantity >= t.minQty)
     if (!applicableTier) return sum
@@ -137,7 +140,7 @@ export default function CartPage() {
   const effectiveTax = taxes.length > 0 ? ruleTaxTotal : totals.tax
   const effectiveShipping = shipping ? shipping.cost : totals.shipping
   const adjustedTotal = Math.max(0, totals.subtotal - ruleProductSavings - ruleCartSavings - paymentSavings - qtyDiscountSavings - couponDiscount + extraChargesTotal + effectiveTax + effectiveShipping)
-  const totalSavings = (data?.cart.items ?? []).reduce((sum, item) => {
+  const totalSavings = (data?.cart.items ?? []).filter((item: any) => !isPackageLine(item)).reduce((sum, item) => {
     const listPrice = Number(item.product.unitPrice); const effectivePrice = Number(item.unitPrice)
     const ruleDisc = ruleProductDiscountMap.get(item.product.id); const ruleDiscountPerUnit = ruleDisc ? ruleDisc.discountAmount : 0
     return sum + ((listPrice - effectivePrice) + ruleDiscountPerUnit) * item.quantity
@@ -149,7 +152,9 @@ export default function CartPage() {
       const meta = (item as any).metadata
       if (meta?.packageId && !seen.has(meta.packageId)) {
         seen.add(meta.packageId)
-        for (const d of meta.groupDiscounts || []) savings += Number(d.discountAmount || 0)
+        // groupDiscounts are per package; already inside the line prices (shown for information only)
+        const packs = Number(meta.packageQuantity) || 1
+        for (const d of meta.groupDiscounts || []) savings += Number(d.discountAmount || 0) * packs
       }
     }
     return savings
@@ -243,7 +248,9 @@ export default function CartPage() {
                 <>
                   {Array.from(packageGroups.entries()).map(([packageId, items]) => {
                     const firstMeta = (items[0] as any).metadata
-                    const packageTotal = firstMeta?.packageTotal ?? items.reduce((sum: number, i: any) => sum + Number(i.unitPrice) * i.quantity, 0)
+                    // From the cart lines themselves, so it stays right when the package is added more than once.
+                    const packageTotal = items.reduce((sum: number, i: any) => sum + Number(i.unitPrice) * i.quantity, 0)
+                    const packs = Number(firstMeta?.packageQuantity) || 1
                     const packageTitle = firstMeta?.packageTitle || "Custom Package"
                     const selectedComponents = firstMeta?.selectedComponents || []
                     const groupDiscounts = firstMeta?.groupDiscounts || []
@@ -253,32 +260,36 @@ export default function CartPage() {
                         <div className="bg-primary-50 px-5 py-3.5 flex items-center justify-between">
                           <div>
                             <h3 className="font-semibold text-gray-900">{packageTitle}</h3>
-                            <span className="text-xs text-primary-600">Configured Package</span>
+                            <span className="text-xs text-primary-600">Configured Package{packs > 1 ? ` · ${packs} packages` : ""}</span>
                           </div>
                           <button onClick={() => items.forEach((i: any) => handleRemove(i.id))} className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition" title="Remove package">
                             <Trash2 size={16} />
                           </button>
                         </div>
                         <div className="divide-y divide-gray-50">
-                          {selectedComponents.map((comp: any) => (
-                            <div key={comp.productId} className="px-5 py-3 flex items-center justify-between">
-                              <div className="flex items-center gap-3">
-                                <span className="text-xs text-gray-500 bg-gray-100 px-2 py-0.5 rounded">{comp.groupName}</span>
-                                <span className="text-sm font-medium text-gray-900">{comp.productTitle}</span>
+                          {items.map((line: any) => {
+                            const comp = selectedComponents.find((c: any) => c.productId === line.productId && (c.variantId || null) === (line.variantId || null) && (!line.packageGroupId || c.groupId === line.packageGroupId))
+                            return (
+                              <div key={line.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  {comp?.groupName && <span className="text-xs text-gray-500 bg-gray-100 px-2 py-0.5 rounded shrink-0">{comp.groupName}</span>}
+                                  <span className="text-sm font-medium text-gray-900 truncate">{comp?.productTitle || line.product?.title}</span>
+                                  <span className="text-sm text-gray-500 shrink-0">× {line.quantity}</span>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <span className="text-sm text-gray-900">{formatPrice(Number(line.unitPrice) * line.quantity)}</span>
+                                  {line.quantity > 1 && <span className="block text-xs text-gray-400">{formatPrice(Number(line.unitPrice))} each</span>}
+                                </div>
                               </div>
-                              <div className="text-right">
-                                <span className="text-sm text-gray-900">{formatPrice(comp.unitPrice)}</span>
-                                {comp.groupDiscount > 0 && <span className="ml-2 text-xs text-green-600">-{formatPrice(comp.groupDiscount)}</span>}
-                              </div>
-                            </div>
-                          ))}
+                            )
+                          })}
                         </div>
                         {groupDiscounts.length > 0 && (
                           <div className="px-5 py-2.5 bg-green-50">
                             {groupDiscounts.map((d: any, i: number) => (
                               <div key={i} className="flex justify-between text-xs text-green-700">
-                                <span>{d.groupName} discount ({d.discountType === "PERCENTAGE" ? `${d.discountValue}%` : formatPrice(d.discountValue)})</span>
-                                <span>-{formatPrice(d.discountAmount)}</span>
+                                <span>Includes {d.groupName} discount ({d.discountType === "PERCENTAGE" ? `${d.discountValue}%` : `${formatPrice(d.discountValue)} per unit`})</span>
+                                <span>{formatPrice(Number(d.discountAmount) * packs)} saved</span>
                               </div>
                             ))}
                           </div>

@@ -598,7 +598,7 @@ describe('RulesEngineService', () => {
       ]);
       const result = await service.evaluateRules(makeContext({ shippingRegion: 'US' }));
       expect(result.taxes).toHaveLength(1);
-      expect(result.taxes[0]).toEqual({
+      expect(result.taxes[0]).toMatchObject({
         taxRate: 8.5,
         taxLabel: 'Sales Tax',
         ruleName: 'Test Rule',
@@ -626,7 +626,7 @@ describe('RulesEngineService', () => {
         }),
       ]);
       const result = await service.evaluateRules(makeContext());
-      expect(result.taxes[0].taxLabel).toBe('Tax');
+      expect(result.taxes[0].taxLabel).toBe('GST');
     });
   });
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import Image from "next/image"
@@ -101,9 +101,12 @@ export function ProductCard({
   compact = false,
 }: ProductCardProps) {
   const router = useRouter()
-  const [qty, setQty] = useState<number>(Math.max(1, product.moq || 1))
+  // A buyer's role can have its own minimum order quantity (Role Pricing); it replaces the product's MOQ.
+  const cardMoq = Math.max(1, rolePricing?.moq ?? product.moq ?? 1)
+  const [qty, setQty] = useState<number>(cardMoq)
+  useEffect(() => { setQty((q) => Math.max(q, cardMoq)) }, [cardMoq])
   const maxQty = product.inventoryQuantity && product.inventoryQuantity > 0 ? product.inventoryQuantity : Infinity
-  const clampQty = (n: number) => Math.min(maxQty, Math.max(Math.max(1, product.moq || 1), Math.floor(Number.isFinite(n) ? n : 1)))
+  const clampQty = (n: number) => Math.min(maxQty, Math.max(cardMoq, Math.floor(Number.isFinite(n) ? n : 1)))
   const isOutOfStock = (product.inventoryQuantity ?? Infinity) <= 0
   const { rateFor } = useGstRates()
   const gstRate = rateFor(product.id, product.categoryId || product.category?.id)
@@ -201,7 +204,7 @@ export function ProductCard({
     const label = isAdding ? addingLabel : isOutOfStock ? outOfStockLabel : addToCartLabel
     if (variant === "list") {
       const stop = (e: React.SyntheticEvent) => { e.preventDefault(); e.stopPropagation() }
-      const minQty = Math.max(1, product.moq || 1)
+      const minQty = cardMoq
       return (
         <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 w-full" onClick={stop}>
           <div className="flex items-center self-start sm:self-auto border border-gray-200 rounded-lg overflow-hidden shrink-0">
@@ -231,9 +234,9 @@ export function ProductCard({
       return (
         <div className={`${compact ? "mt-2 gap-1.5" : "mt-3 gap-2"} flex flex-col xl:flex-row xl:items-center`} onClick={stop}>
           <div className="flex items-center justify-between xl:justify-start border border-gray-200 rounded-lg overflow-hidden shrink-0">
-            <button type="button" onClick={(e) => { stop(e); setQty((q) => clampQty(q - 1)) }} disabled={disabled || qty <= Math.max(1, product.moq || 1)} className="w-9 xl:w-7 h-9 xl:h-8 flex items-center justify-center text-gray-600 hover:bg-gray-50 disabled:opacity-40" aria-label="Decrease quantity"><Minus size={12} /></button>
+            <button type="button" onClick={(e) => { stop(e); setQty((q) => clampQty(q - 1)) }} disabled={disabled || qty <= cardMoq} className="w-9 xl:w-7 h-9 xl:h-8 flex items-center justify-center text-gray-600 hover:bg-gray-50 disabled:opacity-40" aria-label="Decrease quantity"><Minus size={12} /></button>
             <input
-              type="number" min={Math.max(1, product.moq || 1)} value={qty} disabled={disabled} aria-label="Quantity"
+              type="number" min={cardMoq} value={qty} disabled={disabled} aria-label="Quantity"
               onChange={(e) => setQty(Number(e.target.value))}
               onBlur={() => setQty((q) => clampQty(q))}
               onKeyDown={(e) => { if (e.key === "Enter") { stop(e); setQty((q) => clampQty(q)) } }}
@@ -254,7 +257,7 @@ export function ProductCard({
     }
     return (
       <button
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); onAddToCart(product.id, product.moq) }}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); onAddToCart(product.id, cardMoq) }}
         disabled={disabled}
         className="mt-3 w-full py-2.5 bg-primary-600 text-white rounded-xl text-xs font-bold tracking-wide hover:bg-primary-700 active:bg-primary-800 active:scale-[0.97] hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:active:scale-100 shadow-[0_1px_2px_rgba(2,84,129,0.06),0_6px_16px_-6px_rgba(2,84,129,0.35)]"
       >
@@ -312,7 +315,7 @@ export function ProductCard({
           </div>
           <div className="flex items-end justify-between gap-3 mt-2 flex-wrap">
             {priceDisplay("md")}
-            <span className="text-xs font-bold text-gray-600 bg-gray-50 border border-gray-100 px-2 py-1 rounded-lg">MOQ {rolePricing?.minQty ?? product.moq}</span>
+            <span className="text-xs font-bold text-gray-600 bg-gray-50 border border-gray-100 px-2 py-1 rounded-lg">MOQ {cardMoq}</span>
           </div>
           <div className="flex flex-wrap gap-1.5 mt-1.5">{ruleBadge("md")}</div>
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold mt-1.5">
@@ -370,7 +373,7 @@ export function ProductCard({
               <span className="text-green-600">In stock</span>
             )}
           </span>
-          <span className="shrink-0 text-[10px] font-bold text-gray-600 bg-gray-50 border border-gray-100 px-1.5 py-0.5 rounded-md">MOQ {rolePricing?.minQty ?? product.moq}</span>
+          <span className="shrink-0 text-[10px] font-bold text-gray-600 bg-gray-50 border border-gray-100 px-1.5 py-0.5 rounded-md">MOQ {cardMoq}</span>
         </div>
         <div className="mt-auto">{addToCartButton("grid")}</div>
       </div>

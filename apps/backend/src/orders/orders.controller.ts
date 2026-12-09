@@ -1,5 +1,6 @@
 import {
   Controller,
+  BadRequestException,
   Get,
   Post,
   Put,
@@ -57,6 +58,7 @@ export class OrdersController {
         couponCode: body.couponCode,
         bankOfferId: body.bankOfferId,
         paymentMethod: body.paymentMethod,
+        loyaltyCredit: body.loyaltyCredit,
       },
     );
     return { order };
@@ -200,7 +202,7 @@ export class OrdersController {
   async createShipmentViaPartner(@Param('id') id: string) {
     const order = await this.ordersService.findById(id);
     if (!order.deliveryPartnerId) {
-      throw new Error('Order has no delivery partner assigned');
+      throw new BadRequestException('Assign a delivery partner to this order first');
     }
     return this.deliveryPartnersService.createShipment(order.deliveryPartnerId, id);
   }

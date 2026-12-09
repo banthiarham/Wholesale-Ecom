@@ -52,7 +52,7 @@ const emptyForm = (): TaxForm => ({
 function validateForm(form: TaxForm): string[] {
   const errors: string[] = []
   if (!form.name.trim()) errors.push("Tax Rule Name is required")
-  if (form.taxRate === "" || Number(form.taxRate) < 0) errors.push("Total GST Rate is required")
+  if (form.taxRate === "" || Number(form.taxRate) < 0 || Number(form.taxRate) > 100) errors.push("Total GST Rate is required (0 to 100)")
   return errors
 }
 
@@ -344,7 +344,7 @@ export default function AdminTaxPage() {
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 {form.taxType === "IGST" ? "IGST Rate (%)" : "Total GST Rate (%)"}
               </label>
-              <input required type="number" step="0.01" min="0" placeholder="e.g. 18" value={form.taxRate} onChange={(e) => setForm({ ...form, taxRate: e.target.value })} className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
+              <input required type="number" step="0.01" min="0" max="100" placeholder="e.g. 18" value={form.taxRate} onChange={(e) => setForm({ ...form, taxRate: e.target.value })} className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
             </div>
 
             <div className="col-span-full -mt-2">

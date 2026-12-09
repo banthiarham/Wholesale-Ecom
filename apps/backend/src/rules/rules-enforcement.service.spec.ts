@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { RulesEnforcementService } from './rules-enforcement.service';
+import { PrismaService } from '../prisma/prisma.service';
 import {
   RulesEngineService,
   RuleContext,
@@ -39,6 +40,8 @@ describe('RulesEnforcementService', () => {
       providers: [
         RulesEnforcementService,
         { provide: RulesEngineService, useValue: rulesEngine },
+        // Product titles are looked up for shopper-facing messages; the tests use ids with no row, so the fallback wording applies.
+        { provide: PrismaService, useValue: { product: { findMany: jest.fn().mockResolvedValue([{ id: 'prod-1', title: 'Widget' }]) } } },
       ],
     }).compile();
 
@@ -89,7 +92,7 @@ describe('RulesEnforcementService', () => {
       rulesEngine.evaluateRules.mockResolvedValue(result);
 
       await expect(service.enforceCartRules(baseContext)).rejects.toThrow(
-        'Product prod-1 is not available for purchase',
+        'Widget is not available for purchase',
       );
     });
 
@@ -106,7 +109,7 @@ describe('RulesEnforcementService', () => {
         BadRequestException,
       );
       await expect(service.enforceCartRules(baseContext)).rejects.toThrow(
-        'Product prod-1 exceeds maximum quantity of 3 (rule: MaxQtyRule)',
+        'Widget: the maximum order quantity is 3',
       );
     });
 
@@ -219,7 +222,7 @@ describe('RulesEnforcementService', () => {
         BadRequestException,
       );
       await expect(service.enforceOrderRules(baseContext)).rejects.toThrow(
-        'Product prod-1 requires minimum quantity of 10 (rule: MinQtyRule)',
+        'Widget: the minimum order quantity is 10',
       );
     });
 
@@ -236,7 +239,7 @@ describe('RulesEnforcementService', () => {
         BadRequestException,
       );
       await expect(service.enforceOrderRules(baseContext)).rejects.toThrow(
-        'Product prod-1 exceeds maximum quantity of 3 (rule: MaxQtyRule)',
+        'Widget: the maximum order quantity is 3',
       );
     });
 

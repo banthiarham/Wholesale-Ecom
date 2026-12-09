@@ -30,6 +30,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { diskStorage } from 'multer';
 import sharp from 'sharp';
+import { imageUploadOptions } from '../common/upload-filters';
 
 @ApiTags('Products')
 @Controller('products')
@@ -144,11 +145,7 @@ export class ProductsController {
           cb(null, unique);
         },
       }),
-      limits: { fileSize: 10 * 1024 * 1024 },
-      fileFilter: (_req, file, cb) => {
-        if (!/^image\//.test(file.mimetype)) return cb(new BadRequestException('Only image files can be uploaded'), false);
-        cb(null, true);
-      },
+      ...imageUploadOptions,
     }),
   )
   async uploadVariantImages(@UploadedFiles() files: Express.Multer.File[]) {
@@ -270,6 +267,7 @@ export class ProductsController {
   @ApiParam({ name: 'id', description: 'Product UUID' })
   @UseInterceptors(
     FilesInterceptor('images', 5, {
+      ...imageUploadOptions,
       storage: diskStorage({
         destination: (_req, _file, cb) => {
           const dir = path.join(process.cwd(), 'uploads', 'products');
@@ -281,7 +279,6 @@ export class ProductsController {
           cb(null, unique);
         },
       }),
-      limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max per file
     }),
   )
   async uploadImages(
