@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { CategoryMarginsService } from '../categories/category-margins.service';
 import { toCsv, parseSheet, toNumber, toBool, isClear } from '../common/bulk-csv';
 import { LIVE_VARIANTS_WHERE, syncProductFromVariants, variantLabel } from './variant-sync';
 
@@ -9,17 +10,17 @@ const ROLE_QTY_PREFIX = 'Role Quantity: ';
 
 const BASE_HEADERS = [
   'ID', 'SKU', 'Title', 'URL Handle', 'Status', 'Categories', 'Company Name', 'HSN Code', 'Vendor Name', 'Tags', 'Description',
-  'Unit Price', 'Compare At Price', 'MOQ', 'Inventory Quantity', 'Allow Backorder', 'Manage Inventory',
+  'Unit Price', 'Cost Price', 'Compare At Price', 'MOQ', 'Inventory Quantity', 'Allow Backorder', 'Manage Inventory',
   'Tier Prices', 'Images',
 ];
 // One extra row per variant (under its product's row): only these columns are read back for it.
-const VARIANT_HEADERS = ['Variant SKU', 'Variant Options', 'Variant Price', 'Variant Stock', 'Variant Active'];
+const VARIANT_HEADERS = ['Variant SKU', 'Variant Options', 'Variant Price', 'Variant Cost Price', 'Variant Stock', 'Variant Active'];
 
 const priceText = (n: unknown) => (n === null || n === undefined ? '' : String(Number(n)));
 
 @Injectable()
 export class ProductsBulkService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private margins: CategoryMarginsService) {}
 
   /**
    * Every product (optionally one category) as CSV rows: all product details, tier prices, and for every role a
@@ -56,6 +57,7 @@ export class ProductsBulkService {
         Tags: (p.tags || []).join('|'),
         Description: p.description || '',
         'Unit Price': priceText(p.unitPrice),
+        'Cost Price': priceText(p.costPrice),
         'Compare At Price': priceText(p.compareAtPrice),
         MOQ: p.moq,
         'Inventory Quantity': p.inventoryQuantity,
@@ -80,6 +82,8 @@ export class ProductsBulkService {
           'Variant SKU': v.sku,
           'Variant Options': variantLabel(v.options as any, p.variantOptions as any),
           'Variant Price': priceText(v.price),
+          // Blank = the variant uses the product's cost price.
+          'Variant Cost Price': priceText(v.costPrice),
           'Variant Stock': v.inventoryQuantity,
           'Variant Active': v.isActive ? 'TRUE' : 'FALSE',
         });
@@ -122,6 +126,7 @@ export class ProductsBulkService {
     let variantsUpdated = 0;
     let unchanged = 0;
     const errors: string[] = [];
+    const repriceIds = new Set<string>();
 
     for (const row of sheet.rows) {
       const where = `Row ${row.rowNumber}`;
@@ -147,13 +152,20 @@ export class ProductsBulkService {
           if (price !== undefined) { if (Number.isNaN(price) || price < 0) { errors.push(`${where}: invalid Variant Price`); continue; } vdata.price = price; }
           if (stock !== undefined) { if (Number.isNaN(stock) || stock < 0 || !Number.isInteger(stock)) { errors.push(`${where}: invalid Variant Stock`); continue; } vdata.inventoryQuantity = stock; }
           if (active !== undefined) vdata.isActive = active;
+          const vCostText = row.get('Variant Cost Price');
+          if (vCostText !== undefined && vCostText !== '') {
+            if (isClear(vCostText)) vdata.costPrice = null;
+            else { const n = toNumber(vCostText); if (n === undefined || Number.isNaN(n) || n < 0) { errors.push(`${where}: invalid Variant Cost Price`); continue; } vdata.costPrice = n; }
+          }
           // Values that already match what is stored are not a change.
           if (vdata.price !== undefined && Number(variant.price) === vdata.price) delete vdata.price;
           if (vdata.inventoryQuantity === variant.inventoryQuantity) delete vdata.inventoryQuantity;
           if (vdata.isActive === variant.isActive) delete vdata.isActive;
+          if ('costPrice' in vdata && (variant.costPrice === null ? null : Number(variant.costPrice)) === vdata.costPrice) delete vdata.costPrice;
           if (Object.keys(vdata).length === 0) { unchanged++; continue; }
           await this.prisma.productVariant.update({ where: { id: variant.id }, data: vdata });
           await syncProductFromVariants(this.prisma, product.id);
+          if ('costPrice' in vdata) repriceIds.add(product.id);
           variantsUpdated++;
           continue;
         }
@@ -191,6 +203,11 @@ export class ProductsBulkService {
         if (unitPrice !== undefined && !product.hasVariants) {
           if (Number.isNaN(unitPrice) || unitPrice < 0) bad('invalid Unit Price');
           data.unitPrice = unitPrice;
+        }
+        const costText = row.get('Cost Price', 'costPrice');
+        if (costText !== undefined && costText !== '') {
+          if (isClear(costText)) data.costPrice = null;
+          else { const n = toNumber(costText); if (n === undefined || Number.isNaN(n) || n < 0) bad('invalid Cost Price'); data.costPrice = n; }
         }
         const cmpText = row.get('Compare At Price', 'compareAtPrice');
         if (cmpText !== undefined && cmpText !== '') {
@@ -260,6 +277,8 @@ export class ProductsBulkService {
           if (pairKey(roleChanges[i].prices) === pairKey(cur)) roleChanges.splice(i, 1);
         }
 
+        // Cost price or category changed: reprice from the category margins once the whole sheet is in.
+        if ('costPrice' in data || categoryIds !== undefined) repriceIds.add(product.id);
         const hasChange = Object.keys(data).length > 0 || categoryIds !== undefined || tiers !== undefined || roleChanges.length > 0;
         if (!hasChange) { unchanged++; continue; }
 
@@ -284,6 +303,7 @@ export class ProductsBulkService {
         errors.push(`${row.rowNumber ? `Row ${row.rowNumber}` : 'Row'}: ${/Unique constraint/i.test(msg) ? 'SKU or URL Handle already used by another product' : msg.split('\n').pop()}`);
       }
     }
+    if (repriceIds.size) await this.margins.repriceProducts([...repriceIds]);
     return { updated, variantsUpdated, unchanged, errors };
   }
 

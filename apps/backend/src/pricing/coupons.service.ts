@@ -8,7 +8,8 @@ export class CouponsService {
   constructor(private prisma: PrismaService) {}
 
   async findAll() {
-    return this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } });
+    // Personal loyalty-reward coupons are managed from the user's Loyalty tab, not the coupon list.
+    return this.prisma.coupon.findMany({ where: { userId: null }, orderBy: { createdAt: 'desc' } });
   }
 
   async findByCode(code: string) {

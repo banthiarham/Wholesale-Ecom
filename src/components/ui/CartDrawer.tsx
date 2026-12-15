@@ -8,7 +8,8 @@ import { X, ShoppingCart, ShoppingBag, Minus, Plus, Trash2, Package, ArrowRight,
 import { formatPrice, getCartSessionId } from "@/lib/utils"
 import { clampQuantity, calcLineTotal } from "@/lib/pricing"
 import { useGstRates, withGst } from "@/lib/useGstRates"
-import { isFreeItem, freeLinesFor, type FreeLine } from "@/lib/freeItems"
+import { isFreeItem, isRewardItem, freeLinesFor, type FreeLine } from "@/lib/freeItems"
+import RewardLines from "@/components/cart/RewardLines"
 import FreeItemLine from "@/components/cart/FreeItemLine"
 import { useQuantityStepper } from "@/lib/pricing/useQuantityStepper"
 import { useToast } from "./Toast"
@@ -235,6 +236,7 @@ export function CartDrawerProvider({ children }: { children: ReactNode }) {
 
   const allItems = data?.cart.items ?? []
   const items = allItems.filter((it) => !isFreeItem(it))
+  const hasRewards = allItems.some(isRewardItem)
   const totals = data?.totals ?? { subtotal: 0, itemCount: 0, total: 0 }
   // Drawer prices are shown GST-inclusive, matching the product listings.
   const { rateFor } = useGstRates()
@@ -284,7 +286,7 @@ export function CartDrawerProvider({ children }: { children: ReactNode }) {
                   </div>
                 ))}
               </div>
-            ) : items.length === 0 ? (
+            ) : items.length === 0 && !hasRewards ? (
               <div className="h-full">
                 <EmptyState
                   icon={ShoppingBag}
@@ -307,11 +309,12 @@ export function CartDrawerProvider({ children }: { children: ReactNode }) {
                     onNavigate={closeCartDrawer}
                   />
                 ))}
+                <RewardLines compact items={allItems} onRemove={(i) => removeItem(i)} busyId={updatingId} />
               </div>
             )}
           </div>
 
-          {items.length > 0 && (
+          {(items.length > 0 || hasRewards) && (
             <div className="border-t border-gray-100 p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm text-gray-500">Subtotal{hasGst ? " (incl. GST)" : ""}</span>

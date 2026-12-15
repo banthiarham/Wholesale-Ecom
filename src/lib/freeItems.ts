@@ -45,3 +45,9 @@ export function freeQuantityFor(line: FreeLine, paidQuantity: number): number {
   }
   return line.quantity
 }
+
+/**
+ * A free product the shopper claimed as a loyalty reward. Also a zero-price row (so it counts as a free
+ * item above and is never repriced or edited), but it is listed on its own: it isn't earned by a paid line.
+ */
+export const isRewardItem = (item: any): boolean => item?.metadata?.loyaltyReward === true

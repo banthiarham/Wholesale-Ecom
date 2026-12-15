@@ -152,6 +152,10 @@ export default function OrderEditor({ order }: { order?: any }) {
   const [productQuery, setProductQuery] = useState("")
   const [productHits, setProductHits] = useState<ProductHit[]>([])
   const [productOpen, setProductOpen] = useState(false)
+  // Keyboard flow: arrow keys pick a search hit, Enter adds it, then focus moves qty -> price -> back to search.
+  const [productActive, setProductActive] = useState(0)
+  const [focusTarget, setFocusTarget] = useState<{ key: string; field: "qty" | "price" | "variant" } | null>(null)
+  const productInput = useRef<HTMLInputElement>(null)
 
   // ── Amounts ──
   const [discount, setDiscount] = useState(isEdit ? String(Number(order.discountAmount ?? 0)) : "0")
@@ -243,6 +247,7 @@ export default function OrderEditor({ order }: { order?: any }) {
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productQuery, productOpen])
+  useEffect(() => setProductActive(0), [productHits])
 
   // Prices follow the selected customer: their role price (or contract / tier / base price) for each line's quantity.
   // Lines of an existing order keep their saved price, and a price the admin typed is never overwritten.
@@ -350,10 +355,12 @@ export default function OrderEditor({ order }: { order?: any }) {
 
   const addProduct = (p: ProductHit) => {
     const first = p.variants[0]
+    const key = newKey()
+    setFocusTarget({ key, field: "qty" })
     setLines((prev) => [
       ...prev,
       {
-        key: newKey(), productId: p.id, title: p.title, sku: p.sku,
+        key, productId: p.id, title: p.title, sku: p.sku,
         variantId: p.hasVariants && first ? first.id : "",
         variants: p.variants, hasVariants: p.hasVariants && p.variants.length > 0,
         quantity: "1", unitPrice: String(p.hasVariants && first ? first.price : p.unitPrice),
@@ -362,7 +369,38 @@ export default function OrderEditor({ order }: { order?: any }) {
     ])
     setProductQuery("")
     setProductOpen(false)
+    setProductActive(0)
     resetTotal()
+  }
+
+  // Move focus to a line's field once it has rendered (used after adding a product and on Enter).
+  useEffect(() => {
+    if (!focusTarget) return
+    const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-line="${focusTarget.key}"][data-field="${focusTarget.field}"]`)
+    if (el) {
+      el.focus()
+      if (el instanceof HTMLInputElement) el.select()
+      setFocusTarget(null)
+    }
+  }, [focusTarget, lines])
+
+  /** Enter in a line field: qty -> price -> product search (so the next product can be typed straight away). */
+  const onLineKey = (key: string, field: "qty" | "price") => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter") return
+    e.preventDefault()
+    if (field === "qty") setFocusTarget({ key, field: "price" })
+    else { productInput.current?.focus(); setProductOpen(true) }
+  }
+
+  const onProductSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setProductOpen(true); setProductActive((i) => Math.min(i + 1, Math.max(0, productHits.length - 1))) }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setProductActive((i) => Math.max(0, i - 1)) }
+    else if (e.key === "Escape") setProductOpen(false)
+    else if (e.key === "Enter") {
+      e.preventDefault()
+      const hit = productOpen ? productHits[productActive] ?? productHits[0] : undefined
+      if (hit) addProduct(hit)
+    }
   }
 
   const pickCustomer = async (c: Customer) => {
@@ -623,11 +661,12 @@ export default function OrderEditor({ order }: { order?: any }) {
                       {!l.free && l.quote && <LineOffers line={l} hasClient={!!customer} onChoose={(choice) => updateLine(l.key, { offerChoice: choice })} onUseOfferPrice={() => updateLine(l.key, { priceTouched: false, inclPrice: undefined })} />}
                     </td>
                     <td className="py-2 pr-3">
-                      <input type="number" min={1} step={1} value={l.quantity} onChange={(e) => updateLine(l.key, { quantity: e.target.value })} className={`${inputCls} ${l.available !== undefined && num(l.quantity) > Math.max(0, l.available) ? "!border-red-400" : ""}`} />
+                      <input data-line={l.key} data-field="qty" onKeyDown={onLineKey(l.key, "qty")} type="number" min={1} step={1} value={l.quantity} onChange={(e) => updateLine(l.key, { quantity: e.target.value })} className={`${inputCls} ${l.available !== undefined && num(l.quantity) > Math.max(0, l.available) ? "!border-red-400" : ""}`} />
                       {l.available !== undefined && num(l.quantity) > Math.max(0, l.available) && <p className="text-xs text-red-500 mt-1">{l.available <= 0 ? "Out of stock" : `Only ${l.available} in stock`}</p>}
                     </td>
                     <td className="py-2 pr-3">
                       <input
+                        data-line={l.key} data-field="price" onKeyDown={onLineKey(l.key, "price")}
                         type="number" min={0} step="0.01"
                         value={shownPrice(l)}
                         onChange={(e) => {
@@ -658,7 +697,9 @@ export default function OrderEditor({ order }: { order?: any }) {
         <div ref={productBox} className="relative">
           <Plus className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
           <input
-            placeholder="Add product — type a name or SKU..."
+            ref={productInput}
+            onKeyDown={onProductSearchKey}
+            placeholder="Add product — type a name or SKU, ↑/↓ to choose, Enter to add..."
             value={productQuery}
             onChange={(e) => { setProductQuery(e.target.value); setProductOpen(true) }}
             onFocus={() => setProductOpen(true)}
@@ -667,9 +708,9 @@ export default function OrderEditor({ order }: { order?: any }) {
           {productOpen && (
             <ul className="absolute z-20 mt-1 w-full max-h-72 overflow-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg">
               {productHits.length === 0 && <li className="px-3 py-2 text-sm text-gray-400">No products found</li>}
-              {productHits.map((p) => (
+              {productHits.map((p, i) => (
                 <li key={p.id}>
-                  <button type="button" onClick={() => addProduct(p)} className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center justify-between gap-3">
+                  <button type="button" onMouseEnter={() => setProductActive(i)} onClick={() => addProduct(p)} className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${i === productActive ? "bg-primary-50 dark:bg-gray-700" : ""} flex items-center justify-between gap-3`}>
                     <span className="min-w-0">
                       <span className="font-medium text-gray-900 dark:text-gray-100">{p.title}</span>
                       <span className="block text-xs text-gray-500">{p.sku ? `SKU ${p.sku} · ` : ""}{p.hasVariants ? `${p.variants.length} variants` : `${p.available} in stock`}</span>

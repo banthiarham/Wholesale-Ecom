@@ -14,7 +14,9 @@ import {
   Check,
   Users,
   Lock,
+  ExternalLink,
 } from "lucide-react"
+import Link from "next/link"
 import type { Role, Permission } from "@/lib/roles"
 import { SkeletonTable } from "@/components/admin/Skeleton"
 
@@ -526,7 +528,9 @@ function RoleRow({
             <span className="font-medium text-gray-900 dark:text-gray-100">{role.name}</span>
           </button>
         </td>
-        <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{role.label}</td>
+        <td className="px-4 py-3">
+          <Link href={`/admin/roles/${role.id}`} className="text-gray-700 dark:text-gray-300 hover:text-primary-600 hover:underline" title="Open role: users, points and tiers">{role.label}</Link>
+        </td>
         <td className="px-4 py-3">
           <div className="flex items-center gap-2">
             <span
@@ -553,6 +557,13 @@ function RoleRow({
         </td>
         <td className="px-4 py-3 text-right">
           <div className="flex items-center justify-end gap-2">
+            <Link
+              href={`/admin/roles/${role.id}`}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-primary-600 dark:text-primary-400 rounded hover:bg-primary-50 dark:hover:bg-primary-900/30"
+              title="Users, points per rupee and tier levels"
+            >
+              <ExternalLink size={14} /> Open
+            </Link>
             <button
               onClick={onEdit}
               className="p-1.5 text-gray-400 dark:text-gray-500 hover:text-primary-600 dark:hover:text-primary-400 rounded hover:bg-primary-50 dark:hover:bg-primary-900/30"

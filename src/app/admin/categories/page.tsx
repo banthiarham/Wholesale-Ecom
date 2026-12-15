@@ -3,11 +3,9 @@
 import { FormField } from "@/components/admin/FormField"
 
 import { useEffect, useState } from "react"
-import { Plus, Trash2, Edit, X, ChevronRight, ChevronDown, Folder, Tag, ImagePlus } from "lucide-react"
-import { formatPrice } from "@/lib/utils"
+import { Plus, Trash2, Edit, X, ChevronRight, Folder, FolderOpen, ImagePlus, Home, Search } from "lucide-react"
+import CategoryMarginPanel from "@/components/admin/CategoryMarginPanel"
 import { SkeletonTable } from "@/components/admin/Skeleton"
-import { ListFilterBar, emptyValues, type FilterField, type FilterValues } from "@/components/admin/ListFilters"
-import { ProductFilterBar, ProductFilterState, SortKey, applyProductFilters, defaultFilters, uniqueCompanies } from "@/components/admin/ProductFilters"
 
 interface CategoryNode {
   id: string
@@ -27,53 +25,16 @@ interface RoleLite {
   color: string
 }
 
-interface CategoryProduct {
-  id: string
-  title: string
-  unitPrice: number
-  compareAtPrice?: number | null
-  inventoryQuantity: number
-  reservedQuantity?: number
-  status: string
-  tierPrices?: unknown[]
-  rating?: number
-  companyName?: string | null
-  sizeGb?: number | null
-}
-
-const CATEGORY_FIELDS: FilterField[] = [
-  { type: "number", key: "minProducts", label: "Minimum Number of Products", placeholder: "e.g. 5", hint: "Shows categories with this many products or more" },
-]
-const CATEGORY_SORTS = [
-  { value: "default", label: "Recommended" },
-  { value: "name-asc", label: "Name: A to Z" },
-  { value: "name-desc", label: "Name: Z to A" },
-]
-
 export default function AdminCategoriesPage() {
   const [categories, setCategories] = useState<CategoryNode[]>([])
   const [flatCats, setFlatCats] = useState<CategoryNode[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [editingCategory, setEditingCategory] = useState<CategoryNode | null>(null)
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [cfilters, setCfilters] = useState<FilterValues>(emptyValues(CATEGORY_FIELDS))
-  const [csort, setCsort] = useState("default")
-  const minProducts = cfilters.minProducts as string
-  const filterActive = minProducts !== ""
-  const countNodes = (nodes: CategoryNode[]): number => nodes.reduce((n, c) => n + 1 + countNodes(c.children || []), 0)
-  // Sort every level by name and keep a category when it, or anything under it, meets the minimum.
-  const shapeTree = (nodes: CategoryNode[]): CategoryNode[] => {
-    const out: CategoryNode[] = []
-    for (const n of nodes) {
-      const kids = shapeTree(n.children || [])
-      if (filterActive && (n._count?.products ?? 0) < Number(minProducts) && kids.length === 0) continue
-      out.push({ ...n, children: kids })
-    }
-    if (csort === "name-asc") out.sort((a, b) => a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: "base" }))
-    else if (csort === "name-desc") out.sort((a, b) => b.name.trim().localeCompare(a.name.trim(), undefined, { sensitivity: "base" }))
-    return out
-  }
+  // Folder-style browsing: null = the top level, otherwise the open category.
+  const [currentId, setCurrentId] = useState<string | null>(null)
+  const [search, setSearch] = useState("")
+  const [marginKey, setMarginKey] = useState(0)
   const token = typeof window !== "undefined" ? localStorage.getItem("token") : ""
 
   const emptyForm = { name: "", handle: "", description: "", parentId: "", image: "" }
@@ -83,12 +44,6 @@ export default function AdminCategoriesPage() {
   const [adjust, setAdjust] = useState<Record<string, { pct: string; amt: string }>>({})
   const [savingRoles, setSavingRoles] = useState(false)
   const [uploadingImage, setUploadingImage] = useState(false)
-  const [catProducts, setCatProducts] = useState<CategoryProduct[]>([])
-  const [loadingProducts, setLoadingProducts] = useState(false)
-  const [prodFilters, setProdFilters] = useState<ProductFilterState>(defaultFilters)
-  const [prodSort, setProdSort] = useState<SortKey>("default")
-  const visibleCatProducts = applyProductFilters(catProducts, prodFilters, prodSort)
-
   useEffect(() => {
     loadCategories()
   }, [token])
@@ -120,36 +75,39 @@ export default function AdminCategoriesPage() {
     e.preventDefault()
     const body = { ...form, description: form.description || null, parentId: form.parentId || null, image: form.image }
     try {
-      if (editingCategory) {
-        await fetch(`/api/categories/${editingCategory.id}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify(body),
-        })
-      } else {
-        await fetch("/api/categories", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify(body),
-        })
+      const res = await fetch(editingCategory ? `/api/categories/${editingCategory.id}` : "/api/categories", {
+        method: editingCategory ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const msg = Array.isArray(data.message) ? data.message.join(", ") : data.message
+        throw new Error(/unique/i.test(msg || "") ? "That handle is already used by another category" : msg || "Failed to save category")
       }
       setShowForm(false)
       setEditingCategory(null)
       setForm(emptyForm)
       loadCategories()
+      setMarginKey((k) => k + 1)
     } catch (err) {
       console.error(err)
-      alert("Failed to save category")
+      alert(err instanceof Error ? err.message : "Failed to save category")
     }
   }
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Delete this category?")) return
+    const node = findNode(categories, id)
+    const kids = node?.children?.length ?? 0
+    if (!confirm(kids ? `Delete "${node?.name.trim()}"? Its ${kids} subcategor${kids === 1 ? "y moves" : "ies move"} up to the top level.` : "Delete this category?")) return
     try {
-      await fetch(`/api/categories/${id}`, {
+      const res = await fetch(`/api/categories/${id}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || "Failed to delete category")
+      if (currentId === id) setCurrentId(node?.parentId ?? null)
+      setShowForm(false)
       loadCategories()
     } catch (err) {
       console.error(err)
@@ -169,7 +127,13 @@ export default function AdminCategoriesPage() {
     setAdjust({})
     setShowForm(true)
     loadRoles()
-    loadCategoryProducts(c.id)
+  }
+
+  /** New category; inside a folder it starts as a subcategory of that folder. */
+  const openNew = (parentId: string | null) => {
+    setEditingCategory(null)
+    setForm({ ...emptyForm, parentId: parentId || "" })
+    setShowForm(true)
   }
 
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -203,22 +167,6 @@ export default function AdminCategoriesPage() {
       setRoles(list.filter((r) => r.name !== "ADMIN"))
     } catch (err) {
       console.error(err)
-    }
-  }
-
-  const loadCategoryProducts = async (categoryId: string) => {
-    setLoadingProducts(true)
-    setCatProducts([])
-    setProdFilters(defaultFilters)
-    setProdSort("default")
-    try {
-      const res = await fetch(`/api/products?category=${categoryId}&status=PUBLISHED,DRAFT,ARCHIVED&limit=2000`, { headers: { Authorization: `Bearer ${token}` } })
-      const data = await res.json()
-      setCatProducts(Array.isArray(data) ? data : data.products || [])
-    } catch (err) {
-      console.error(err)
-    } finally {
-      setLoadingProducts(false)
     }
   }
 
@@ -276,74 +224,55 @@ export default function AdminCategoriesPage() {
     }
   }
 
-  const toggleExpand = (id: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
-  const renderTree = (nodes: CategoryNode[], depth = 0) => {
-    return (
-      <>
-        {nodes.map((node) => {
-          const hasChildren = (node.children?.length ?? 0) > 0
-          const isExpanded = filterActive || expanded.has(node.id)
-          return (
-            <div key={node.id}>
-              <div
-                className="flex items-center gap-2 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition"
-                style={{ paddingLeft: `${16 + depth * 24}px` }}
-              >
-                {hasChildren ? (
-                  <button onClick={() => toggleExpand(node.id)} className="text-gray-400 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-300">
-                    {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                  </button>
-                ) : (
-                  <span className="w-4" />
-                )}
-                <Folder size={16} className="text-amber-500" />
-                <span className="flex-1 font-medium text-gray-900 dark:text-gray-100">{node.name}</span>
-                <span className="text-xs text-gray-400 dark:text-gray-500 mr-4">/{node.handle}</span>
-                <span className="text-xs text-gray-500 dark:text-gray-400 mr-4">{node._count?.products ?? 0} products</span>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => openEdit(node)} className="p-1.5 text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 rounded hover:bg-primary-50 dark:hover:bg-primary-900/20"><Edit size={14} /></button>
-                  <button onClick={() => handleDelete(node.id)} className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 rounded hover:bg-red-50 dark:hover:bg-red-900/20"><Trash2 size={14} /></button>
-                </div>
-              </div>
-              {hasChildren && isExpanded && renderTree(node.children || [], depth + 1)}
-            </div>
-          )
-        })}
-      </>
-    )
-  }
-
-  const shapedTree = shapeTree(categories)
+  const current = currentId ? findNode(categories, currentId) : null
+  const path = currentId ? pathTo(categories, currentId) : []
+  const folders = (current ? current.children : categories) || []
+  const q = search.trim().toLowerCase()
+  const searchHits = q ? flatCats.filter((c) => c.name.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q)) : []
+  const totalProducts = (n: CategoryNode): number => n._count?.products ?? 0
+  const open = (id: string | null) => { setCurrentId(id); setSearch(""); setShowForm(false) }
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Categories</h2>
-        <button
-          onClick={() => { setShowForm(true); setEditingCategory(null); setForm(emptyForm) }}
-          className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition text-sm"
-        >
-          <Plus size={16} /> Add Category
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Breadcrumb */}
+        <nav className="flex flex-wrap items-center gap-1 text-sm min-w-0">
+          <button onClick={() => open(null)} className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 ${current ? "text-gray-500 dark:text-gray-400" : "font-semibold text-gray-900 dark:text-gray-100"}`}>
+            <Home size={14} /> All categories
+          </button>
+          {path.map((c, i) => (
+            <span key={c.id} className="inline-flex items-center gap-1">
+              <ChevronRight size={14} className="text-gray-300" />
+              <button onClick={() => open(c.id)} className={`px-2 py-1 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 ${i === path.length - 1 ? "font-semibold text-gray-900 dark:text-gray-100" : "text-gray-500 dark:text-gray-400"}`}>{c.name.trim()}</button>
+            </span>
+          ))}
+        </nav>
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a category…" className="pl-8 pr-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm w-48" />
+          </div>
+          {current && (
+            <>
+              <button onClick={() => openEdit(current)} className="flex items-center gap-1.5 px-3 py-2 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/50 text-sm"><Edit size={14} /> Edit</button>
+              <button onClick={() => handleDelete(current.id)} className="p-2 border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-red-600 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20" title="Delete category"><Trash2 size={14} /></button>
+            </>
+          )}
+          <button onClick={() => openNew(currentId)} className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition text-sm">
+            <Plus size={16} /> {current ? "Add subcategory" : "Add category"}
+          </button>
+        </div>
       </div>
 
       {showForm && (
         <div className="admin-card-static p-6">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-gray-900 dark:text-gray-100">{editingCategory ? "Edit Category" : "New Category"}</h3>
+            <h3 className="font-semibold text-gray-900 dark:text-gray-100">{editingCategory ? "Edit Category" : form.parentId ? `New subcategory in ${findNode(categories, form.parentId)?.name.trim() ?? "category"}` : "New Category"}</h3>
             <button onClick={() => setShowForm(false)} className="text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"><X size={18} /></button>
           </div>
           <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <FormField label="Category Name" required>
-              <input required placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+              <input required placeholder="Name" value={form.name} onChange={(e) => { const name = e.target.value; setForm({ ...form, name, handle: editingCategory ? form.handle : slugify(name) }) }} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
             </FormField>
             <FormField label="Handle (URL slug)" required hint="Web address of the category page">
               <input required placeholder="Handle (URL slug)" value={form.handle} onChange={(e) => setForm({ ...form, handle: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
@@ -351,7 +280,7 @@ export default function AdminCategoriesPage() {
             <FormField label="Parent Category">
               <select value={form.parentId} onChange={(e) => setForm({ ...form, parentId: e.target.value })} className="px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm">
               <option value="">No Parent (Root)</option>
-              {flatCats.map((c) => (
+              {flatCats.filter((c) => !editingCategory || !isWithin(categories, c.id, editingCategory.id)).map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>
@@ -456,87 +385,96 @@ export default function AdminCategoriesPage() {
         </div>
       )}
 
-      {!showForm && !loading && categories.length > 0 && (
-        <ListFilterBar fields={CATEGORY_FIELDS} values={cfilters} onValues={setCfilters} sort={csort} sortOptions={CATEGORY_SORTS} onSort={setCsort} resultCount={countNodes(shapedTree)} totalCount={countNodes(categories)} noun="categories" />
-      )}
-
-      {showForm && editingCategory ? (
-        <div className="admin-card-static overflow-hidden">
-          <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800 text-sm font-medium text-gray-900 dark:text-gray-100">
-            Products in {editingCategory.name.trim()} {!loadingProducts && <span className="text-gray-400 dark:text-gray-500 font-normal">({catProducts.length})</span>}
-            <span className="ml-2 text-xs font-normal text-gray-400 dark:text-gray-500">To change a product, use the Products module.</span>
-          </div>
-          {!loadingProducts && catProducts.length > 0 && (
-            <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-              <ProductFilterBar filters={prodFilters} onFilters={setProdFilters} sort={prodSort} onSort={setProdSort} showCategory={false} companies={uniqueCompanies(catProducts)} resultCount={visibleCatProducts.length} totalCount={catProducts.length} />
-            </div>
-          )}
-          {loadingProducts ? (
-            <p className="p-6 text-sm text-gray-500 dark:text-gray-400">Loading products...</p>
-          ) : catProducts.length === 0 ? (
-            <p className="p-6 text-sm text-gray-500 dark:text-gray-400">No products in this category.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-gray-50 dark:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800">
-                  <tr>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Product</th>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Price</th>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Stock</th>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Tiers</th>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-400">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50 dark:divide-gray-800">
-                  {visibleCatProducts.length === 0 && (
-                    <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-gray-500 dark:text-gray-400">No products match the selected filters.</td></tr>
-                  )}
-                  {visibleCatProducts.map((p) => (
-                    <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition">
-                      <td className="px-4 py-3 font-medium text-gray-900 dark:text-gray-100">{p.title}</td>
-                      <td className="px-4 py-3">
-                        <span className="font-medium text-gray-900 dark:text-gray-100">{formatPrice(p.unitPrice)}</span>
-                        {p.compareAtPrice ? <span className="text-xs text-gray-400 dark:text-gray-500 line-through ml-1">{formatPrice(p.compareAtPrice)}</span> : null}
-                      </td>
-                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{p.inventoryQuantity - (p.reservedQuantity || 0)}/{p.inventoryQuantity}</td>
-                      <td className="px-4 py-3">
-                        {p.tierPrices && p.tierPrices.length > 0 ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-100 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded text-xs font-medium">
-                            <Tag size={12} /> {p.tierPrices.length}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-gray-400 dark:text-gray-500">None</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
-                          p.status === "PUBLISHED" || p.status === "ACTIVE" ? "bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400" :
-                          p.status === "DRAFT" ? "bg-yellow-50 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" :
-                          "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
-                        }`}>
-                          {p.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      ) : loading ? (
+      {loading ? (
         <SkeletonTable />
-      ) : (
-        <div className="admin-card-static">
-          {categories.length === 0 ? (
-            <p className="p-6 text-sm text-gray-500 dark:text-gray-400">No categories yet.</p>
-          ) : shapedTree.length === 0 ? (
-            <p className="p-6 text-sm text-gray-500 dark:text-gray-400">No categories match the selected filters.</p>
-          ) : (
-            renderTree(shapedTree)
-          )}
+      ) : q ? (
+        <div className="admin-card-static divide-y divide-gray-100 dark:divide-gray-800">
+          {searchHits.length === 0 && <p className="p-6 text-sm text-gray-500 dark:text-gray-400">No categories match &quot;{search}&quot;.</p>}
+          {searchHits.map((c) => (
+            <button key={c.id} onClick={() => open(c.id)} className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-gray-50 dark:hover:bg-gray-800/50">
+              <Folder size={16} className="text-amber-500" />
+              <span className="flex-1 text-sm text-gray-900 dark:text-gray-100">{pathTo(categories, c.id).map((x) => x.name.trim()).join(" › ")}</span>
+              <span className="text-xs text-gray-500">{totalProducts(c)} products</span>
+            </button>
+          ))}
         </div>
+      ) : (
+        <>
+          {/* Folders: top-level categories, or the open category's subcategories */}
+          <div className="admin-card-static p-4">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{current ? "Subcategories" : "Categories"} <span className="font-normal text-gray-400">({folders.length})</span></h3>
+              {current?.parentId !== undefined && current && (
+                <button onClick={() => open(current.parentId)} className="text-xs text-gray-500 hover:text-primary-600">↑ Up one level</button>
+              )}
+            </div>
+            {folders.length === 0 ? (
+              <button onClick={() => openNew(currentId)} className="w-full rounded-lg border-2 border-dashed border-gray-200 dark:border-gray-700 py-6 text-sm text-gray-500 hover:border-primary-300 hover:text-primary-600">
+                <Plus size={16} className="inline mr-1" /> {current ? `Add a subcategory to ${current.name.trim()}` : "Add your first category"}
+              </button>
+            ) : (
+              <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                {folders.map((f) => (
+                  <div key={f.id} className="group relative rounded-xl border border-gray-100 dark:border-gray-800 hover:border-primary-200 hover:shadow-sm transition">
+                    <button onClick={() => open(f.id)} onDoubleClick={() => open(f.id)} className="w-full p-3 text-left">
+                      <div className="flex items-center gap-3">
+                        {f.image ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={f.image} alt="" className="w-11 h-11 rounded-lg object-cover bg-gray-50 border border-gray-100" />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg bg-amber-50 dark:bg-amber-900/20 flex items-center justify-center">
+                            {(f.children?.length ?? 0) > 0 ? <FolderOpen size={22} className="text-amber-500" /> : <Folder size={22} className="text-amber-500" />}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{f.name.trim()}</p>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">
+                            {(f.children?.length ?? 0) > 0 && `${f.children!.length} sub · `}{totalProducts(f)} products
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+                    <div className="absolute top-1.5 right-1.5 hidden group-hover:flex gap-0.5 bg-white dark:bg-gray-900 rounded-md shadow-sm">
+                      <button onClick={() => openEdit(f)} className="p-1.5 text-gray-400 hover:text-primary-600" title="Edit"><Edit size={13} /></button>
+                      <button onClick={() => handleDelete(f.id)} className="p-1.5 text-gray-400 hover:text-red-600" title="Delete"><Trash2 size={13} /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Margins and products of the open category (its subcategories included) */}
+          {current && <CategoryMarginPanel key={`${current.id}-${marginKey}`} categoryId={current.id} onOpenCategory={open} />}
+        </>
       )}
     </div>
   )
+}
+
+const slugify = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")
+
+function findNode(nodes: CategoryNode[], id: string): CategoryNode | null {
+  for (const n of nodes) {
+    if (n.id === id) return n
+    const hit = findNode(n.children || [], id)
+    if (hit) return hit
+  }
+  return null
+}
+
+/** Categories from the top level down to the given one. */
+function pathTo(nodes: CategoryNode[], id: string, trail: CategoryNode[] = []): CategoryNode[] {
+  for (const n of nodes) {
+    if (n.id === id) return [...trail, n]
+    const hit = pathTo(n.children || [], id, [...trail, n])
+    if (hit.length) return hit
+  }
+  return []
+}
+
+/** True when `id` is `rootId` or one of its subcategories (a category can't be moved under itself). */
+function isWithin(nodes: CategoryNode[], id: string, rootId: string) {
+  const root = findNode(nodes, rootId)
+  return !!root && (root.id === id || !!findNode(root.children || [], id))
 }

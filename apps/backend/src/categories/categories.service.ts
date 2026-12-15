@@ -10,18 +10,31 @@ export class CategoriesService {
       where: activeOnly ? { isActive: true } : undefined,
       orderBy: { rank: 'asc' },
     });
-    // A product counts for its primary category AND every extra category it's listed in.
+    // A product counts for its primary category AND every extra category it's listed in, and a
+    // category's count includes its subcategories' products (each product counted once).
     const published = await this.prisma.product.findMany({
       where: { status: 'PUBLISHED' },
-      select: { categoryId: true, categories: { select: { id: true } } },
+      select: { id: true, categoryId: true, categories: { select: { id: true } } },
     });
-    const counts = new Map<string, number>();
+    const all = activeOnly ? await this.prisma.category.findMany({ select: { id: true, parentId: true } }) : categories;
+    const parentOf = new Map(all.map((c) => [c.id, c.parentId]));
+    const members = new Map<string, Set<string>>();
     for (const p of published) {
       const ids = new Set<string>(p.categories.map((c) => c.id));
       if (p.categoryId) ids.add(p.categoryId);
-      for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+      for (const id of ids) {
+        // Walk up to the root, guarding against a cycle.
+        let cur: string | null | undefined = id;
+        const seen = new Set<string>();
+        while (cur && !seen.has(cur)) {
+          seen.add(cur);
+          if (!members.has(cur)) members.set(cur, new Set());
+          members.get(cur)!.add(p.id);
+          cur = parentOf.get(cur);
+        }
+      }
     }
-    return categories.map((c) => ({ ...c, _count: { products: counts.get(c.id) ?? 0 } }));
+    return categories.map((c) => ({ ...c, _count: { products: members.get(c.id)?.size ?? 0 } }));
   }
 
   async findTree() {

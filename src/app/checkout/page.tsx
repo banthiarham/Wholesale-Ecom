@@ -1,6 +1,6 @@
 "use client"
 
-import { isFreeItem, freeLinesFor } from "@/lib/freeItems"
+import { isFreeItem, isRewardItem, freeLinesFor } from "@/lib/freeItems"
 import { useEffect, useState, useMemo, useRef, Fragment } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
@@ -271,10 +271,12 @@ export default function CheckoutPage() {
     if (!couponCode || !cart) return
     setCouponError("")
     try {
-      const res = await fetch("/api/pricing/coupons/apply", {
+      // Checked against this cart and account, so personal (loyalty) and product coupons work too.
+      const token = localStorage.getItem("token")
+      const res = await fetch("/api/cart/coupon", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: couponCode, subtotal: cart.totals.subtotal }),
+        headers: { "Content-Type": "application/json", "x-session-id": getCartSessionId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ code: couponCode }),
       })
       const result = await res.json()
       if (result.valid) {
@@ -385,11 +387,11 @@ export default function CheckoutPage() {
     }
   }
 
-  const walletInsufficient = paymentMethod === "WALLET" && cart && walletCreditInfo && (cart.totals.total - couponDiscount) > walletCreditInfo.availableCredit
 
   // Bank transfer: show the bank details first; the order is only placed once the customer continues.
   const handleCheckoutClick = () => {
-    if (paymentMethod !== "BANK_TRANSFER" && paymentMethod !== "UPI") { placeOrder(); return }
+    // Nothing to transfer when wallet money pays the whole order.
+    if ((paymentMethod !== "BANK_TRANSFER" && paymentMethod !== "UPI") || walletCoversAll) { placeOrder(); return }
     const shippingErrors = validateAddress(address)
     if (Object.keys(shippingErrors).length > 0) { setErrors(shippingErrors); return }
     if (!billingSameAsShipping) {
@@ -436,7 +438,8 @@ export default function CheckoutPage() {
           loyaltyCredit: walletDeduction > 0 ? Math.round(walletDeduction * 100) / 100 : undefined,
           bankOfferId: selectedBankOfferEntry?.eligible ? selectedBankOfferId : undefined,
           // Same value the payment-method discount rules were shown for, so the server applies the same discount.
-          paymentMethod: paymentMethod === "COD" || paymentMethod === "BANK_TRANSFER" || paymentMethod === "UPI" ? paymentMethod : selectedProvider || undefined,
+          // WALLET: the server takes the amount left after wallet money from the credit wallet and records the payment.
+          paymentMethod: paymentMethod === "COD" || paymentMethod === "BANK_TRANSFER" || paymentMethod === "UPI" || paymentMethod === "WALLET" ? paymentMethod : selectedProvider || undefined,
         }),
       })
       const data = await parseApiResponse(res)
@@ -448,33 +451,18 @@ export default function CheckoutPage() {
       }
 
       const orderId = data.order.id
+      window.dispatchEvent(new Event("cart-updated"))
+
+      // Wallet money (and/or a coupon) covered the whole order: nothing left to pay.
+      if (Number(data.order.totalAmount) <= 0) {
+        showToast("success", walletDeduction > 0 ? "Order placed and paid with your wallet money!" : "Order placed!")
+        router.push(`/orders/${orderId}`)
+        return
+      }
 
       if (paymentMethod === "WALLET") {
-        // Pay from wallet — debit the wallet and record payment
-        const total = cart.totals.total - couponDiscount
-        const walletRes = await fetch("/api/wallets/debit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            walletId: walletCreditInfo!.walletId,
-            amount: total,
-            description: `Payment for order ${data.order.orderNumber || orderId}`,
-            referenceId: orderId,
-          }),
-        })
-        if (!walletRes.ok) {
-          const walletErr = await parseApiResponse(walletRes)
-          console.error("Wallet payment failed:", walletRes.status, walletErr)
-          showToast("error", walletErr.message || `Wallet payment failed (status ${walletRes.status}). Please try another payment method.`)
-          setPlacing(false)
-          return
-        }
-        // Record wallet payment
-        await fetch(`/api/payments/initiate/${orderId}?provider=WALLET&returnUrl=${encodeURIComponent(`${window.location.origin}/orders/${orderId}`)}`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {})
-        showToast("success", "Order placed and paid from wallet!")
+        // The server already took the payment from the credit wallet when it created the order.
+        showToast("success", walletDeduction > 0 ? `Order placed: ${formatPrice(walletDeduction)} from wallet money, the rest from your credit wallet.` : "Order placed and paid from wallet!")
         router.push(`/orders/${orderId}`)
         return
       }
@@ -581,7 +569,6 @@ export default function CheckoutPage() {
   // sync with the cart page's total instead of silently dropping tax.
   const effectiveTax = taxes.length > 0 ? ruleTaxTotal : totals.tax
   const effectiveShipping = shipping ? shipping.cost : totals.shipping
-  const walletDeduction = useWallet ? Math.min(walletAmount, Number(loyalty?.walletBalance || 0), totals.total - couponDiscount) : 0
   const pointsValue = usePoints ? pointsToRedeem : 0
 
   // Bank/UPI offers — eligibility mirrors the server's re-validation basis (subtotal
@@ -605,9 +592,16 @@ export default function CheckoutPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paymentMethod])
 
-  const preRoundTotal = Math.max(0, totals.subtotal - ruleProductSavings - ruleCartSavings - paymentSavings - qtyDiscountSavings - couponDiscount - bankOfferDiscount - walletDeduction - pointsValue + extraChargesTotal + effectiveTax + effectiveShipping)
+  // Order total before wallet money, rounded the same way the server rounds it.
+  const preRoundTotal = Math.max(0, totals.subtotal - ruleProductSavings - ruleCartSavings - paymentSavings - qtyDiscountSavings - couponDiscount - bankOfferDiscount - pointsValue + extraChargesTotal + effectiveTax + effectiveShipping)
   const roundOffAmount = roundOffEnabled ? Math.round(preRoundTotal) - preRoundTotal : 0
-  const finalTotal = preRoundTotal + roundOffAmount
+  const payableBeforeWallet = Math.round((preRoundTotal + roundOffAmount) * 100) / 100
+  // Wallet money pays all or part of it; whatever is left is paid with the chosen payment method.
+  const walletBalance = Number(loyalty?.walletBalance || 0)
+  const walletDeduction = useWallet ? Math.round(Math.max(0, Math.min(walletAmount || 0, walletBalance, payableBeforeWallet)) * 100) / 100 : 0
+  const finalTotal = Math.max(0, Math.round((payableBeforeWallet - walletDeduction) * 100) / 100)
+  const walletCoversAll = walletDeduction > 0 && finalTotal <= 0
+  const walletInsufficient = paymentMethod === "WALLET" && !walletCoversAll && !!walletCreditInfo && finalTotal > walletCreditInfo.availableCredit
 
   // Payment method filtering based on rules
   const totalCartQty = cart?.cart.items.reduce((sum, i) => sum + i.quantity, 0) ?? 0
@@ -1107,6 +1101,12 @@ export default function CheckoutPage() {
                     </div>
                   )
                 })}
+                {cart.cart.items.filter(isRewardItem).map((item: any) => (
+                  <div key={item.id} className="flex items-center justify-between gap-2 text-amber-800">
+                    <span className="flex min-w-0 items-center gap-1.5"><Gift size={13} className="shrink-0" /><span className="truncate">{item.product.title} x{item.quantity} · Loyalty reward</span></span>
+                    <span className="shrink-0 text-xs font-bold uppercase tracking-wide text-green-600">Free</span>
+                  </div>
+                ))}
               </div>
 
               <hr className="my-4" />
@@ -1226,16 +1226,21 @@ export default function CheckoutPage() {
                 <div className="mt-4 space-y-3 border-t border-gray-100 pt-4">
                   {Number(loyalty.walletBalance) > 0 && (
                     <label className="flex items-center gap-3 p-3 bg-green-50 rounded-lg cursor-pointer">
-                      <input type="checkbox" checked={useWallet} onChange={(e) => { setUseWallet(e.target.checked); if (e.target.checked) setWalletAmount(Number(loyalty.walletBalance)) }} className="rounded border-gray-300 accent-green-600" />
+                      <input type="checkbox" checked={useWallet} onChange={(e) => { setUseWallet(e.target.checked); if (e.target.checked) setWalletAmount(Math.min(walletBalance, payableBeforeWallet)) }} className="rounded border-gray-300 accent-green-600" />
                       <div className="flex-1">
                         <div className="flex items-center gap-2">
                           <Wallet size={14} className="text-green-600" />
-                          <span className="text-sm font-medium text-green-800">Use wallet balance</span>
+                          <span className="text-sm font-medium text-green-800">Use wallet money</span>
                         </div>
-                        <p className="text-xs text-green-600">Available: ₹{Number(loyalty.walletBalance).toFixed(2)}</p>
+                        <p className="text-xs text-green-600">Available: {formatPrice(walletBalance)}</p>
+                        {useWallet && walletDeduction > 0 && (
+                          <p className="text-xs text-green-700 mt-0.5">
+                            {walletCoversAll ? "Your wallet money pays the whole order." : `Paying ${formatPrice(walletDeduction)} from wallet; ${formatPrice(finalTotal)} with the payment method you choose.`}
+                          </p>
+                        )}
                       </div>
                       {useWallet && (
-                        <input type="number" min={0} max={Number(loyalty.walletBalance)} value={walletAmount} onChange={(e) => setWalletAmount(Number(e.target.value))} className="w-24 px-2 py-1 border border-green-200 rounded text-sm text-right" />
+                        <input type="number" min={0} step="0.01" max={Math.min(walletBalance, payableBeforeWallet)} value={walletAmount} onChange={(e) => setWalletAmount(Math.max(0, Number(e.target.value)))} onBlur={() => setWalletAmount((a) => Math.min(Math.max(0, a || 0), walletBalance, payableBeforeWallet))} onClick={(e) => e.stopPropagation()} className="w-28 px-2 py-1 border border-green-200 rounded text-sm text-right" aria-label="Wallet money to use" />
                       )}
                     </label>
                   )}
@@ -1267,7 +1272,7 @@ export default function CheckoutPage() {
                     : "btn-primary justify-center text-base py-3.5"
                 } disabled:opacity-50 transition-all duration-200`}
               >
-                {placing ? (redirectData ? "Redirecting to payment..." : "Placing Order...") : walletInsufficient ? "Insufficient Wallet Credit" : isCheckoutBlocked ? "Checkout Restricted" : (paymentMethod === "ONLINE" ? "Pay Now" : paymentMethod === "WALLET" ? "Pay from Wallet" : "Place Order")}
+                {placing ? (redirectData ? "Redirecting to payment..." : "Placing Order...") : walletInsufficient ? "Insufficient Wallet Credit" : isCheckoutBlocked ? "Checkout Restricted" : walletCoversAll ? "Place Order" : (paymentMethod === "ONLINE" ? "Pay Now" : paymentMethod === "WALLET" ? "Pay from Wallet" : "Place Order")}
               </button>
               {paymentMethod === "ONLINE" && selectedGateway && (
                 <div className="flex items-center justify-center gap-1.5 mt-3 text-xs text-gray-400">

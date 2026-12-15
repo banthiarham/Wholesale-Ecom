@@ -94,6 +94,16 @@ export class OrdersController {
     return { products: await this.ordersService.adminSearchProducts(q) };
   }
 
+  @Get('admin/by-product/:productId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Orders that contain a product, with the quantity of it in each (Admin)' })
+  @ApiParam({ name: 'productId', description: 'Product UUID' })
+  async ordersByProduct(@Param('productId') productId: string) {
+    return this.ordersService.ordersContainingProduct(productId);
+  }
+
   @Post('admin/quote')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN)

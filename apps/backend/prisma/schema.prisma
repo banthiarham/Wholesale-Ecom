@@ -155,6 +155,7 @@ model User {
   customerReceipts    CustomerReceipt[]
   reviews             Review[]
   loyalty             LoyaltyAccount?
+  loyaltyMilestones   LoyaltyMilestone[]
   addresses           Address[]
   contractPrices      ContractPrice[]
   roleChangeRequests  RoleChangeRequest[]
@@ -254,9 +255,29 @@ model Category {
   paymentOffers     PaymentOffer[]
   homeSections      HomeSection[]
   packageGroups     PackageGroup[]
+  margins           CategoryMargin[]
 
   @@index([handle])
   @@index([isActive])
+  @@index([parentId])
+}
+
+// Markup over cost price that a category (and, unless overridden, its subcategories) applies to its
+// products. roleId null = the normal selling price; otherwise that role's price. Selling price =
+// cost price x (1 + marginPercent / 100). The nearest category up the tree with a margin wins.
+model CategoryMargin {
+  id            String   @id @default(uuid())
+  categoryId    String
+  category      Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  roleId        String?
+  role          Role?    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  marginPercent Decimal  @db.Decimal(7, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId])
+  @@index([roleId])
 }
 
 model Product {
@@ -268,6 +289,8 @@ model Product {
   moq               Int           @default(1)
   unitPrice         Decimal       @db.Decimal(12, 2)
   compareAtPrice    Decimal?      @db.Decimal(12, 2)
+  // Purchase cost per unit (what the business paid). Same for every role; margins are applied on top of it.
+  costPrice         Decimal?      @db.Decimal(12, 2)
   status            ProductStatus @default(DRAFT)
   inventoryQuantity Int           @default(0)
   reservedQuantity  Int           @default(0)
@@ -316,6 +339,7 @@ model Product {
   bulkOrderRequests    BulkOrder[]
   packageGroupProducts PackageGroupProduct[]
   variants             ProductVariant[]
+  loyaltyMilestones    LoyaltyMilestone[]
 
   @@index([handle])
   @@index([status])
@@ -334,6 +358,8 @@ model ProductVariant {
   // Canonical form of `options` (lower-cased, in option order) so a combination can exist only once.
   optionsKey        String
   price             Decimal  @db.Decimal(12, 2)
+  // Own purchase cost; null = use the product's cost price.
+  costPrice         Decimal? @db.Decimal(12, 2)
   inventoryQuantity Int      @default(0)
   reservedQuantity  Int      @default(0)
   // The variant's own gallery (shown instead of the product's images when the variant is selected).
@@ -423,7 +449,8 @@ model PaymentOffer {
 model Coupon {
   id            String   @id @default(uuid())
   code          String   @unique
-  type          String // PERCENTAGE | FLAT
+  // PERCENTAGE | FLAT (order level) | PRODUCT_FREE | PRODUCT_PERCENT | PRODUCT_PRICE (on one product, see productId)
+  type          String
   value         Decimal  @db.Decimal(12, 2)
   minOrderValue Decimal? @db.Decimal(12, 2)
   maxUses       Int?
@@ -431,12 +458,22 @@ model Coupon {
   isActive      Boolean  @default(true)
   startDate     DateTime
   endDate       DateTime
+  // Personal coupons (loyalty rewards): only this user can use it.
+  userId        String?
+  // Product coupons: the product (and optionally variant) it applies to and for how many units.
+  // PRODUCT_FREE = those units free, PRODUCT_PERCENT = value % off them, PRODUCT_PRICE = value is their unit price.
+  productId     String?
+  variantId     String?
+  productQty    Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  rewardClaim LoyaltyRewardClaim?
+
   @@index([code])
   @@index([isActive])
+  @@index([userId])
 }
 
 model ContractPrice {
@@ -812,6 +849,9 @@ model LoyaltyAccount {
   tier           String  @default("bronze")
   lifetimePoints Int     @default(0)
   walletBalance  Decimal @default(0) @db.Decimal(12, 2)
+  // This user's own tier ladder, e.g. [{ "name": "silver", "points": 1000 }] (lifetime points needed).
+  // null = their role's ladder (Role.loyaltyTiers), else the default (silver 1000, gold 5000, platinum 10000).
+  tierThresholds Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -836,6 +876,64 @@ model LoyaltyTransaction {
 
   @@index([accountId])
   @@index([ruleId])
+}
+
+// A per-user loyalty milestone: once the user's lifetime points reach `points` (or every `points`
+// when repeat is on) they can claim the reward from their loyalty page.
+model LoyaltyMilestone {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String?
+  points      Int
+  repeat      Boolean  @default(false)
+  // COUPON | WALLET | FREE_PRODUCT | DISCOUNTED_PRODUCT
+  rewardType  String
+  // COUPON: PERCENTAGE | FLAT; DISCOUNTED_PRODUCT: PERCENT | PRICE
+  valueType   String?
+  // COUPON: % or amount; WALLET: amount; DISCOUNTED_PRODUCT: % off or special unit price
+  value       Decimal? @db.Decimal(12, 2)
+  minOrderValue Decimal? @db.Decimal(12, 2)
+  productId   String?
+  product     Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variantId   String?
+  productQty  Int      @default(1)
+  // How long a coupon from this reward stays valid after it is claimed.
+  validDays   Int      @default(90)
+  isActive    Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  claims LoyaltyRewardClaim[]
+
+  @@index([userId])
+}
+
+model LoyaltyRewardClaim {
+  id           String           @id @default(uuid())
+  milestoneId  String
+  milestone    LoyaltyMilestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  userId       String
+  // Which time the milestone was reached (1 for one-off milestones; 1, 2, 3... for repeating ones).
+  occurrence   Int
+  couponId     String?          @unique
+  coupon       Coupon?          @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  walletAmount Decimal?         @db.Decimal(12, 2)
+  // Snapshot of what was given, kept readable if the milestone changes later.
+  summary      String
+  // Free-product rewards: the product line it puts in the cart for ₹0. Once an order is placed with it,
+  // orderId is set and it can never be used again (even if that order is cancelled or returned).
+  productId    String?
+  variantId    String?
+  quantity     Int?
+  orderId      String?
+  usedAt       DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@unique([milestoneId, occurrence])
+  @@index([userId])
 }
 
 model Rfq {
@@ -1224,6 +1322,11 @@ model Role {
   isSystem    Boolean  @default(false)
   color       String? // UI badge color, e.g. "#3B82F6"
   icon        String? // UI icon name, e.g. "crown"
+  // Loyalty: spending this many rupees earns 1 point (null = this role earns no points per rupee).
+  rupeesPerPoint Decimal? @db.Decimal(12, 2)
+  // Default tier ladder for users of this role, e.g. [{ "name": "silver", "points": 1000 }].
+  // A user's own ladder (LoyaltyAccount.tierThresholds) wins; null = the built-in ladder.
+  loyaltyTiers   Json?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -1231,6 +1334,7 @@ model Role {
   rolePermissions    RolePermission[]
   rolePrices         RolePrice[]
   roleChangeRequests RoleChangeRequest[]
+  categoryMargins    CategoryMargin[]
 
   @@index([name])
   @@index([isSystem])

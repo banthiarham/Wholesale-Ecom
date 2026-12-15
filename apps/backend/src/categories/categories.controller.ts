@@ -17,6 +17,7 @@ import { extname, join } from 'path';
 import { mkdirSync } from 'fs';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiBody } from '@nestjs/swagger';
 import { CategoriesService } from './categories.service';
+import { CategoryMarginsService } from './category-margins.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { AdjustCategoryRolePriceDto } from './dto/adjust-category-role-price.dto';
@@ -28,7 +29,7 @@ import { UserRole } from '@prisma/client';
 @ApiTags('Categories')
 @Controller('categories')
 export class CategoriesController {
-  constructor(private categoriesService: CategoriesService) {}
+  constructor(private categoriesService: CategoriesService, private margins: CategoryMarginsService) {}
 
   @Get()
   @ApiOperation({ summary: 'Get active category tree with product counts' })
@@ -36,6 +37,26 @@ export class CategoriesController {
   async findTree() {
     const categories = await this.categoriesService.findTree();
     return { categories };
+  }
+
+  @Get('admin/:id/margins')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Category margin view: path, subcategories, margins and products with cost/price/margin (Admin)' })
+  @ApiParam({ name: 'id', description: 'Category UUID' })
+  async marginView(@Param('id') id: string) {
+    return this.margins.getView(id);
+  }
+
+  @Put('admin/:id/margins')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Set or clear the margin % (normal price and per role) and reprice the products under the category (Admin)' })
+  @ApiParam({ name: 'id', description: 'Category UUID' })
+  async setMargins(@Param('id') id: string, @Body() body: { base?: number | null; roles?: { roleId: string; marginPercent: number | null }[] }) {
+    return this.margins.setMargins(id, body);
   }
 
   @Get(':handle')

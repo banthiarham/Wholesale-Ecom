@@ -15,7 +15,10 @@ import {
   BookOpen,
   Dumbbell,
   Paintbrush,
+  ChevronRight,
+  Folder,
 } from "lucide-react"
+import { useCategories, type CategoryNode } from "@/lib/categories/CategoriesProvider"
 import { getCartSessionId } from "@/lib/utils"
 import { useTranslation } from "@/lib/i18n/LanguageProvider"
 import { SeasonalDiscount, PaymentOffer, fetchSeasonalDiscounts, fetchPaymentOffers, getProductDiscount } from "@/lib/pricing"
@@ -84,6 +87,20 @@ export default function CategoryPage() {
   const handle = typeof params.handle === "string" ? params.handle : ""
 
   const [category, setCategory] = useState<Category | null>(null)
+  // Where this category sits in the tree (for the breadcrumb) and its subcategories (shown as tiles).
+  const { categories: catTree } = useCategories()
+  const treePath = useMemo(() => {
+    const find = (nodes: CategoryNode[], trail: CategoryNode[]): CategoryNode[] => {
+      for (const n of nodes) {
+        if (n.handle === params?.handle) return [...trail, n]
+        const hit = find(n.children || [], [...trail, n])
+        if (hit.length) return hit
+      }
+      return []
+    }
+    return find(catTree, [])
+  }, [catTree, params?.handle])
+  const subcategories = treePath[treePath.length - 1]?.children || []
   const [notFound, setNotFound] = useState(false)
   const [categoryLoading, setCategoryLoading] = useState(true)
 
@@ -306,9 +323,17 @@ export default function CategoryPage() {
             <div className="absolute bottom-0 left-0 w-56 h-56 bg-white rounded-full blur-3xl translate-y-8 -translate-x-8" />
           </div>
           <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-12">
-            <Link href="/categories" className="inline-flex items-center gap-1.5 text-white/80 hover:text-white text-sm font-medium mb-5 transition">
-              <ArrowLeft size={16} /> All Categories
-            </Link>
+            <nav className="flex flex-wrap items-center gap-1.5 text-white/80 text-sm font-medium mb-5">
+              <Link href="/categories" className="inline-flex items-center gap-1.5 hover:text-white transition">
+                <ArrowLeft size={16} /> All Categories
+              </Link>
+              {treePath.slice(0, -1).map((c) => (
+                <span key={c.id} className="inline-flex items-center gap-1.5">
+                  <ChevronRight size={14} className="text-white/50" />
+                  <Link href={`/categories/${c.handle}`} className="hover:text-white transition">{c.name}</Link>
+                </span>
+              ))}
+            </nav>
             <div className="flex items-center gap-5">
               <div className="w-14 h-14 bg-white/20 backdrop-blur-sm rounded-2xl flex items-center justify-center flex-shrink-0">
                 <Icon size={26} className="text-white" />
@@ -324,6 +349,29 @@ export default function CategoryPage() {
         </section>
 
         <main className="section-container py-8">
+          {/* Subcategories of this category */}
+          {subcategories.length > 0 && (
+            <div className="mb-8">
+              <h2 className="text-sm font-bold uppercase tracking-wide text-gray-500 mb-3">Shop by subcategory</h2>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                {subcategories.map((sc) => (
+                  <Link key={sc.id} href={`/categories/${sc.handle}`} className="card-base group flex items-center gap-3 p-3">
+                    <div className="relative w-12 h-12 shrink-0 rounded-xl overflow-hidden bg-primary-50 flex items-center justify-center">
+                      {sc.image
+                        // eslint-disable-next-line @next/next/no-img-element
+                        ? <img src={sc.image} alt="" className="w-full h-full object-cover" />
+                        : <Folder size={22} className="text-primary-500" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-gray-900 group-hover:text-primary-600 line-clamp-2 leading-tight">{sc.name}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">{sc._count?.products ?? 0} products</p>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Result count on the left; Filters button, search, sort and view toggle on the right */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
             <p className="body-sm">{visibleProducts.length} products found</p>

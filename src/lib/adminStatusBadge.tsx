@@ -56,3 +56,15 @@ export function AdminStatusBadge({ status, variant = "neutral", colorClassName, 
     </span>
   )
 }
+
+/** Badge colours for an order status (admin order lists). */
+export function orderStatusBadgeProps(status: string): { variant?: AdminBadgeVariant; colorClassName?: string } {
+  switch (status) {
+    case "PENDING": return { variant: "warning" }
+    case "PROCESSING": return { variant: "primary" }
+    case "SHIPPED": return { colorClassName: "bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400" }
+    case "DELIVERED": return { variant: "success" }
+    case "CANCELLED": return { variant: "neutral" }
+    default: return { variant: "neutral" }
+  }
+}

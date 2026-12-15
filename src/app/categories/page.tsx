@@ -20,7 +20,9 @@ const categoryIcons: Record<string, any> = {
 // Soft pastel backdrops that cycle across the cards, like the reference design.
 const TINTS = ["bg-sky-100", "bg-violet-100", "bg-emerald-100", "bg-amber-100", "bg-rose-100"]
 
-type SortKey = "newest" | "name" | "name_desc" | "products"
+type SortKey = "tree" | "newest" | "name" | "name_desc" | "products"
+/** A category in the flat list, with the category it sits in (null for a top-level one). */
+type FlatCat = CategoryNode & { parentName: string | null; depth: number }
 type ViewMode = "grid" | "list"
 const BATCH_SIZE = 20
 
@@ -50,14 +52,28 @@ export default function CategoriesPage() {
   const { categories, loaded, error } = useCategories()
   const loading = !loaded
   const [search, setSearch] = useState("")
-  const [sort, setSort] = useState<SortKey>("newest")
+  const [sort, setSort] = useState<SortKey>("tree")
   const [view, setView] = useState<ViewMode>("grid")
 
+  // Top-level counts already include their subcategories' products.
   const totalProducts = categories.reduce((sum, c) => sum + (c._count?.products || 0), 0)
+
+  // Every category and subcategory, each parent followed by its subcategories.
+  const allCats = useMemo(() => {
+    const out: FlatCat[] = []
+    const walk = (nodes: CategoryNode[], parent: CategoryNode | null, depth: number) => {
+      for (const c of nodes) {
+        out.push({ ...c, parentName: parent?.name ?? null, depth })
+        if (c.children?.length) walk(c.children, c, depth + 1)
+      }
+    }
+    walk(categories, null, 0)
+    return out
+  }, [categories])
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
-    let list = categories.filter((c) => {
+    let list = allCats.filter((c) => {
       if (q && !(c.name.toLowerCase().includes(q) || (c.description && c.description.toLowerCase().includes(q)))) return false
       return true
     })
@@ -65,9 +81,9 @@ export default function CategoriesPage() {
     if (sort === "name") list.sort((a, b) => a.name.localeCompare(b.name))
     else if (sort === "name_desc") list.sort((a, b) => b.name.localeCompare(a.name))
     else if (sort === "products") list.sort((a, b) => (b._count?.products ?? 0) - (a._count?.products ?? 0))
-    else list.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
+    else if (sort === "newest") list.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
     return list
-  }, [categories, search, sort])
+  }, [allCats, search, sort])
 
   // No pagination: the list scrolls and reveals 20 more categories at a time.
   const { visibleCount, hasMore, sentinelRef } = useInfiniteScroll(visible.length, visible, BATCH_SIZE)
@@ -80,7 +96,7 @@ export default function CategoriesPage() {
         <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 mb-6">
           <div>
             <h1 className="heading-lg">Shop by Category</h1>
-            <p className="body-sm mt-1">Browse {totalProducts} products across {categories.length} categories</p>
+            <p className="body-sm mt-1">Browse {totalProducts} products across {categories.length} categories{allCats.length > categories.length ? ` and ${allCats.length - categories.length} subcategories` : ""}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <div className="relative flex-1 sm:flex-initial">
@@ -101,7 +117,8 @@ export default function CategoriesPage() {
                 aria-label="Sort categories"
                 className="pl-8 pr-8 py-2.5 border border-gray-200 rounded-xl text-sm appearance-none bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
               >
-                <option value="newest">Recommended</option>
+                <option value="tree">Recommended</option>
+                <option value="newest">Newest</option>
                 <option value="name">Name: A to Z</option>
                 <option value="name_desc">Name: Z to A</option>
                 <option value="products">Most Products</option>
@@ -134,6 +151,7 @@ export default function CategoriesPage() {
                   <Link key={cat.id} href={`/categories/${cat.handle}`} className="card-base group block overflow-hidden">
                     <CategoryVisual cat={cat} tint={TINTS[i % TINTS.length]} size="card" />
                     <div className="p-4">
+                      <p className="text-[11px] font-medium text-gray-400 truncate h-4">{cat.parentName ? `in ${cat.parentName}` : (cat.children?.length ? `${cat.children.length} subcategor${cat.children.length === 1 ? "y" : "ies"}` : "")}</p>
                       <h3 className="text-sm sm:text-[15px] font-bold uppercase tracking-wide text-gray-900 line-clamp-2 min-h-[2.5rem]">{cat.name}</h3>
                       <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between">
                         <span className="text-sm font-semibold text-primary-600">Browse Collection</span>
@@ -148,10 +166,11 @@ export default function CategoriesPage() {
                 {shown.map((cat, i) => {
                   const n = cat._count?.products ?? 0
                   return (
-                    <Link key={cat.id} href={`/categories/${cat.handle}`} className="card-base group flex overflow-hidden">
+                    <Link key={cat.id} href={`/categories/${cat.handle}`} className="card-base group flex overflow-hidden" style={sort === "tree" && !search ? { marginLeft: `${Math.min(cat.depth, 3) * 1.5}rem` } : undefined}>
                       <CategoryVisual cat={cat} tint={TINTS[i % TINTS.length]} size="row" />
                       <div className="flex-1 min-w-0 p-4 flex items-center justify-between gap-4">
                         <div className="min-w-0">
+                          {cat.parentName && <p className="text-[11px] font-medium text-gray-400">in {cat.parentName}</p>}
                           <h3 className="text-[15px] font-bold uppercase tracking-wide text-gray-900">{cat.name}</h3>
                           <p className="text-xs text-gray-500 mt-1">{n} {n === 1 ? "Product" : "Products"}</p>
                           {cat.description && <p className="text-sm text-gray-500 mt-1 line-clamp-1 hidden sm:block">{cat.description}</p>}

@@ -180,7 +180,7 @@ export class CartController {
       userId,
       sessionId || undefined,
     );
-    return this.cartService.validateCoupon(cart, code);
+    return this.cartService.validateCoupon(cart, code, userId);
   }
 
   @Post('merge')

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { Award, TrendingUp, Wallet, Gift, ArrowLeft, Crown, Star, Medal, Zap, Copy, Check, Users } from "lucide-react"
 import { formatPrice } from "@/lib/utils"
+import LoyaltyRewards from "@/components/loyalty/LoyaltyRewards"
 
 interface Transaction {
   id: string; type: string; points: number; amount: number | null; description: string | null; createdAt: string
@@ -12,13 +13,6 @@ interface Transaction {
 interface LoyaltyAccount {
   id: string; points: number; tier: string; lifetimePoints: number; walletBalance: number
   transactions: Transaction[]
-}
-
-const tierConfig: Record<string, { name: string; minPoints: number; color: string; bg: string }> = {
-  bronze:   { name: "Bronze",   minPoints: 0,     color: "text-amber-700",  bg: "bg-amber-50" },
-  silver:  { name: "Silver",   minPoints: 1000,  color: "text-gray-700",   bg: "bg-gray-50" },
-  gold:    { name: "Gold",     minPoints: 5000,  color: "text-yellow-700", bg: "bg-yellow-50" },
-  platinum:{ name: "Platinum", minPoints: 10000, color: "text-purple-700", bg: "bg-purple-50" },
 }
 
 export default function LoyaltyPage() {
@@ -135,12 +129,6 @@ export default function LoyaltyPage() {
     } catch { setRedeemMsg("Failed to redeem points") } finally { setRedeeming(false) }
   }
 
-  const currentTier = account ? tierConfig[account.tier] || tierConfig.bronze : null
-  const nextTier = account ? Object.values(tierConfig).find(t => t.minPoints > (account.lifetimePoints || 0)) : null
-  const progressPercent = account && nextTier
-    ? ((account.lifetimePoints - (currentTier?.minPoints || 0)) / ((nextTier.minPoints) - (currentTier?.minPoints || 0))) * 100
-    : 100
-
   const tierIcon = (tier: string) => {
     if (tier === "platinum") return <Crown size={24} className="text-purple-600" />
     if (tier === "gold") return <Star size={24} className="text-yellow-600" />
@@ -184,23 +172,8 @@ export default function LoyaltyPage() {
               </div>
             </div>
 
-            {/* Tier Progress */}
-            {nextTier && (
-              <div className="card-base-static p-6 mb-8">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className={`font-semibold ${currentTier?.color}`}>{currentTier?.name}</span>
-                    <span className="text-gray-400">→</span>
-                    <span className={`font-semibold ${nextTier.color}`}>{nextTier.name}</span>
-                  </div>
-                  <span className="text-sm text-gray-500">{account.lifetimePoints} / {nextTier.minPoints} lifetime points</span>
-                </div>
-                <div className="w-full bg-gray-200 rounded-full h-3">
-                  <div className="bg-primary-600 h-3 rounded-full transition-all" style={{ width: `${Math.max(0, Math.min(progressPercent, 100))}%` }} />
-                </div>
-                <p className="text-xs text-gray-500 mt-2">Earn {nextTier.minPoints - account.lifetimePoints} more lifetime points to reach {nextTier.name}</p>
-              </div>
-            )}
+            {/* Tier progress (this account's own ladder), milestones and claimed rewards */}
+            <LoyaltyRewards onChange={loadAccount} />
 
             {/* How to Earn Points */}
             {earningRules.length > 0 && (

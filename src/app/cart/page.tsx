@@ -1,6 +1,7 @@
 "use client"
 
-import { freeLinesFor } from "@/lib/freeItems"
+import { freeLinesFor, isRewardItem } from "@/lib/freeItems"
+import RewardLines from "@/components/cart/RewardLines"
 import { syncOfferChoices } from "@/lib/offerChoices"
 import { useEffect, useState, useCallback, useMemo } from "react"
 import Link from "next/link"
@@ -97,9 +98,15 @@ export default function CartPage() {
     } catch (err) { console.error(err) } finally { setUpdating(false) }
   }
 
+  // Sent with the sign-in token so personal loyalty coupons are recognised.
+  const couponHeaders = (): Record<string, string> => {
+    const token = localStorage.getItem("token")
+    return { "Content-Type": "application/json", "x-session-id": getCartSessionId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+  }
+
   const recalcCoupon = (subtotal: number) => {
     if (couponCode && data) {
-      fetch("/api/cart/coupon", { method: "POST", headers: { "Content-Type": "application/json", "x-session-id": getCartSessionId() }, body: JSON.stringify({ code: couponCode }) })
+      fetch("/api/cart/coupon", { method: "POST", headers: couponHeaders(), body: JSON.stringify({ code: couponCode }) })
         .then((res) => res.json())
         .then((result) => { if (result.valid) { setCouponDiscount(result.discountAmount) } else { setCouponCode(null); setCouponDiscount(0); setCouponError(result.message) } })
     }
@@ -108,7 +115,7 @@ export default function CartPage() {
   const handleApplyCoupon = async (code: string) => {
     setCouponLoading(true); setCouponError("")
     try {
-      const res = await fetch("/api/cart/coupon", { method: "POST", headers: { "Content-Type": "application/json", "x-session-id": getCartSessionId() }, body: JSON.stringify({ code }) })
+      const res = await fetch("/api/cart/coupon", { method: "POST", headers: couponHeaders(), body: JSON.stringify({ code }) })
       const result = await res.json()
       if (result.valid) { setCouponCode(code.toUpperCase()); setCouponDiscount(result.discountAmount) } else { setCouponError(result.message) }
     } catch (err) { setCouponError("Failed to apply coupon") } finally { setCouponLoading(false) }
@@ -140,7 +147,8 @@ export default function CartPage() {
   const effectiveTax = taxes.length > 0 ? ruleTaxTotal : totals.tax
   const effectiveShipping = shipping ? shipping.cost : totals.shipping
   const adjustedTotal = Math.max(0, totals.subtotal - ruleProductSavings - ruleCartSavings - paymentSavings - qtyDiscountSavings - couponDiscount + extraChargesTotal + effectiveTax + effectiveShipping)
-  const totalSavings = (data?.cart.items ?? []).filter((item: any) => !isPackageLine(item)).reduce((sum, item) => {
+  // Loyalty-reward lines are free and shown in their own box, so they don't count as wholesale savings.
+  const totalSavings = (data?.cart.items ?? []).filter((item: any) => !isPackageLine(item) && !isRewardItem(item)).reduce((sum, item) => {
     const listPrice = Number(item.product.unitPrice); const effectivePrice = Number(item.unitPrice)
     const ruleDisc = ruleProductDiscountMap.get(item.product.id); const ruleDiscountPerUnit = ruleDisc ? ruleDisc.discountAmount : 0
     return sum + ((listPrice - effectivePrice) + ruleDiscountPerUnit) * item.quantity
@@ -317,6 +325,8 @@ export default function CartPage() {
                       maxQtyRule={maximumOrderQuantities.find(m => m.productId === item.product.id) ?? null}
                     />
                   ))}
+
+                  <RewardLines items={data.cart.items} onRemove={(i) => handleRemove(i.id)} />
                 </>
               )
             })()}

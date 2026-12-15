@@ -5,6 +5,7 @@ import { RulesEnforcementService } from '../rules/rules-enforcement.service';
 import { RulesEngineService, CartItemContext, computeRuleAdjustments } from '../rules/rules-engine.service';
 import { SettingsService } from '../settings/settings.service';
 import { LIVE_VARIANTS_WHERE, variantLabel } from '../products/variant-sync';
+import { isRewardLine } from '../loyalty/loyalty-milestones.service';
 
 const CART_ITEMS_INCLUDE = {
   include: {
@@ -343,10 +344,10 @@ export class CartService {
     cartId: string,
   ) {
     if (!userId) {
-      // For guest carts, remove all BOGO items since we can't evaluate rules
-      await this.prisma.cartItem.deleteMany({
-        where: { cartId, metadata: { path: ['bogo'], equals: true } },
-      }).catch(() => null);
+      // For guest carts, remove all BOGO items since we can't evaluate rules (loyalty rewards are not offer items).
+      const free = await this.prisma.cartItem.findMany({ where: { cartId, metadata: { path: ['bogo'], equals: true } }, select: { id: true, metadata: true } });
+      const ids = free.filter((f) => !isRewardLine(f.metadata)).map((f) => f.id);
+      if (ids.length) await this.prisma.cartItem.deleteMany({ where: { id: { in: ids } } }).catch(() => null);
       return;
     }
 
@@ -362,8 +363,9 @@ export class CartService {
       where: { cartId },
     });
 
+    // Loyalty-reward lines are free too, but they don't depend on any offer: leave them alone.
     const bogoItems = currentItems.filter(
-      (item) => (item.metadata as any)?.bogo === true,
+      (item) => (item.metadata as any)?.bogo === true && !isRewardLine(item.metadata),
     );
 
     // Free units each offer currently earns, per (offer, free product).
@@ -529,6 +531,8 @@ export class CartService {
     });
 
     if (!item) throw new BadRequestException('Cart item not found');
+    if (isRewardLine(item.metadata))
+      throw new BadRequestException('A loyalty reward has a fixed quantity. Remove it if you do not want it now; you can add it again from Loyalty.');
     if ((item.metadata as any)?.bogo === true)
       throw new BadRequestException('Free items follow the offer and cannot be edited');
     const moq = (await this.pricingService.getRoleMoq(item.productId, userId || item.cart.userId || undefined)) ?? item.product.moq;
@@ -817,7 +821,7 @@ export class CartService {
     let couponDiscount = 0;
     let couponApplied: string | null = null;
     if (couponCode) {
-      const couponResult = await this.pricingService.applyCoupon(couponCode, subtotal);
+      const couponResult = await this.pricingService.applyCoupon(couponCode, subtotal, { userId, items: this.couponItems(cart) });
       if (couponResult.valid) {
         couponDiscount = couponResult.discountAmount;
         couponApplied = couponCode.toUpperCase();
@@ -908,12 +912,19 @@ export class CartService {
     };
   }
 
-  async validateCoupon(cart: any, couponCode: string) {
+  async validateCoupon(cart: any, couponCode: string, userId?: string) {
     const subtotal = cart.items.reduce(
       (sum: number, item: any) =>
         sum + Number(item.unitPrice) * item.quantity,
       0,
     );
-    return this.pricingService.applyCoupon(couponCode, subtotal);
+    return this.pricingService.applyCoupon(couponCode, subtotal, { userId, items: this.couponItems(cart) });
+  }
+
+  /** Cart lines a product coupon can apply to (free offer items left out). */
+  private couponItems(cart: any) {
+    return (cart.items || [])
+      .filter((i: any) => (i.metadata as any)?.bogo !== true)
+      .map((i: any) => ({ productId: i.productId, variantId: i.variantId ?? null, quantity: i.quantity, unitPrice: Number(i.unitPrice) }));
   }
 }

@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { effectiveLadderSource, roleTiersFor, tierFor } from './tiers';
 
 @Injectable()
 export class LoyaltyService {
@@ -24,7 +25,7 @@ export class LoyaltyService {
     if (account.points + points < 0) throw new BadRequestException(`This user only has ${account.points} points to remove.`);
     const newPoints = account.points + points;
     const newLifetime = Math.max(0, account.lifetimePoints + points);
-    const tier = this.calculateTier(newLifetime);
+    const tier = tierFor(newLifetime, effectiveLadderSource((account as any).tierThresholds, await roleTiersFor(this.prisma, userId)));
 
     await this.prisma.$transaction([
       this.prisma.loyaltyTransaction.create({
@@ -80,10 +81,4 @@ export class LoyaltyService {
     });
   }
 
-  private calculateTier(lifetimePoints: number): string {
-    if (lifetimePoints >= 10000) return 'platinum';
-    if (lifetimePoints >= 5000) return 'gold';
-    if (lifetimePoints >= 1000) return 'silver';
-    return 'bronze';
-  }
 }

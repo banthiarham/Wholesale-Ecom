@@ -8,6 +8,7 @@ import { AdminCreateOrderDto, AdminUpdateOrderDto, AdminOrderItemDto } from './d
 import { EmailService } from '../notifications/email.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { LoyaltyEarningService } from '../loyalty/loyalty-earning.service';
+import { isRewardLine } from '../loyalty/loyalty-milestones.service';
 import { RulesEnforcementService } from '../rules/rules-enforcement.service';
 import { CartItemContext, RuleEvaluationResult, RulesEngineService, computeRuleAdjustments } from '../rules/rules-engine.service';
 import { SettingsService } from '../settings/settings.service';
@@ -226,7 +227,7 @@ export class OrdersService {
     }
     for (let i = orderItemsData.length - 1; i >= 0; i--) {
       const meta = (orderItemsData[i].metadata || {}) as any;
-      if (meta.bogo !== true) continue;
+      if (meta.bogo !== true || isRewardLine(meta)) continue; // loyalty rewards are checked below
       const key = `${meta.bogoRuleName}|${orderItemsData[i].productId}`;
       const left = freeAllowance.get(key) || 0;
       const qty = Math.min(orderItemsData[i].quantity, left);
@@ -235,31 +236,41 @@ export class OrdersService {
       else orderItemsData[i] = { ...orderItemsData[i], quantity: qty, totalPrice: Number(orderItemsData[i].unitPrice) * qty };
     }
 
+    // Free-product loyalty rewards: each line must match an unused reward of this customer, exactly as
+    // it was claimed (product, variant, quantity, ₹0). A stale line is taken out of the cart so a retry works.
+    const rewardClaimIds: string[] = [];
+    for (const item of cart.items) {
+      if (!isRewardLine(item.metadata)) continue;
+      const claimId = (item.metadata as any).claimId as string;
+      const claim = claimId ? await this.prisma.loyaltyRewardClaim.findUnique({ where: { id: claimId } }) : null;
+      const valid = claim && claim.userId === userId && !claim.orderId && claim.productId === item.productId
+        && (claim.variantId || null) === (item.variantId || null) && (claim.quantity ?? 1) === item.quantity
+        && Number(item.unitPrice) === 0 && !rewardClaimIds.includes(claimId);
+      if (!valid) {
+        await this.prisma.cartItem.delete({ where: { id: item.id } }).catch(() => undefined);
+        throw new BadRequestException(claim?.orderId
+          ? 'A free reward in your cart has already been used in another order, so it was removed. Please review your cart.'
+          : 'A free reward in your cart is no longer valid, so it was removed. Please review your cart.');
+      }
+      rewardClaimIds.push(claimId);
+    }
+
     // Apply coupon discount if provided
     let couponDiscount = 0;
     let appliedCoupon: any = null;
     if (data.couponCode) {
-      const coupon = await this.prisma.coupon.findFirst({
-        where: { code: data.couponCode.toUpperCase(), isActive: true },
+      // Same check as the cart and checkout pages: personal coupons only for their owner, product
+      // coupons only on the matching product lines.
+      const result = await this.pricingService.applyCoupon(data.couponCode, totalAmount, {
+        userId,
+        items: orderItemsData
+          .filter((i: any) => (i.metadata as any)?.bogo !== true)
+          .map((i: any) => ({ productId: i.productId, variantId: i.variantId ?? null, quantity: i.quantity, unitPrice: Number(i.unitPrice) })),
       });
-      if (coupon) {
-        const now = new Date();
-        const isValid =
-          (!coupon.startDate || new Date(coupon.startDate) <= now) &&
-          (!coupon.endDate || new Date(coupon.endDate) >= now) &&
-          (!coupon.maxUses || coupon.usedCount < coupon.maxUses) &&
-          (!coupon.minOrderValue || totalAmount >= Number(coupon.minOrderValue));
-
-        if (isValid) {
-          if (coupon.type === 'PERCENTAGE') {
-            couponDiscount = totalAmount * (Number(coupon.value) / 100);
-          } else {
-            couponDiscount = Number(coupon.value);
-          }
-          couponDiscount = Math.min(couponDiscount, totalAmount);
-          appliedCoupon = coupon;
-        }
-      }
+      // A coupon only works when its conditions are met: refuse the order rather than charge more than shown.
+      if (!result.valid) throw new BadRequestException(`Coupon ${data.couponCode.trim().toUpperCase()}: ${result.message}`);
+      couponDiscount = Math.min(result.discountAmount, totalAmount);
+      appliedCoupon = result.coupon;
     }
 
     totalAmount = Math.max(0, totalAmount - couponDiscount);
@@ -305,10 +316,12 @@ export class OrdersService {
       data.notes,
       appliedBankOffer ? `Bank offer applied: ${appliedBankOffer.name} (-₹${bankOfferDiscount.toFixed(2)})` : null,
       ruleDiscount > 0 ? `Offers applied: ${offerNames.join(', ')} (-₹${ruleDiscount.toFixed(2)})` : null,
+      appliedCoupon ? `Coupon ${appliedCoupon.code} applied (-₹${couponDiscount.toFixed(2)})` : null,
       ruleAdjustments.extraCharges > 0 ? `Extra charges: ${ruleResult.extraCharges.map((e) => `${e.chargeLabel} ₹${e.chargeAmount.toFixed(2)}`).join(', ')} (included in shipping)` : null,
     ].filter(Boolean).join(' | ') || undefined;
 
     const breakdown = await this.computeAmountBreakdown(subtotal, couponDiscount + bankOfferDiscount + ruleDiscount, ruleResult, ruleAdjustments.extraCharges);
+    let orderNotes = combinedNotes;
 
     // Loyalty wallet credit (earned cashback / redeemed points) the customer chose to spend: never more than
     // they hold, and never more than the order costs. It is shown as part of the order's discount.
@@ -319,6 +332,7 @@ export class OrdersService {
       if (loyaltyCreditUsed > 0) {
         breakdown.discountAmount += loyaltyCreditUsed;
         breakdown.totalAmount = Math.round((Number(breakdown.totalAmount) - loyaltyCreditUsed) * 100) / 100;
+        orderNotes = [combinedNotes, `Paid ₹${loyaltyCreditUsed.toFixed(2)} from wallet money`].filter(Boolean).join(' | ');
       }
     }
 
@@ -347,7 +361,7 @@ export class OrdersService {
         currency: 'INR',
         shippingAddress: data.shippingAddress,
         billingAddress: data.billingAddress || data.shippingAddress,
-        notes: combinedNotes,
+        notes: orderNotes,
         items: { create: orderItemsData },
       },
       include: {
@@ -356,19 +370,53 @@ export class OrdersService {
       },
     });
 
+    // From here each step is guarded against a parallel order; if one fails, the steps before it are
+    // undone and the order is removed, so nothing is half-used.
+    const undo: (() => Promise<unknown>)[] = [];
+    const rollback = async (message: string): Promise<never> => {
+      for (const step of undo.reverse()) await step().catch(() => undefined);
+      await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
+      throw new BadRequestException(message);
+    };
+
+    // Free-product rewards are used up by this order — for good, even if it is later cancelled or returned.
+    for (const claimId of rewardClaimIds) {
+      const used = await this.prisma.loyaltyRewardClaim.updateMany({ where: { id: claimId, userId, orderId: null }, data: { orderId: order.id, usedAt: new Date() } });
+      if (used.count === 0) await rollback('A free reward in your cart has already been used in another order. Please review your cart.');
+      undo.push(() => this.prisma.loyaltyRewardClaim.update({ where: { id: claimId }, data: { orderId: null, usedAt: null } }));
+    }
+
+    // The coupon is used once per its limit (a loyalty coupon: once, by its owner only).
+    if (appliedCoupon) {
+      const took = await this.prisma.coupon.updateMany({
+        where: { id: appliedCoupon.id, isActive: true, ...(appliedCoupon.maxUses != null ? { usedCount: { lt: appliedCoupon.maxUses } } : {}) },
+        data: { usedCount: { increment: 1 } },
+      });
+      if (took.count === 0) await rollback(`Coupon ${appliedCoupon.code} has already been used.`);
+      undo.push(() => this.prisma.coupon.update({ where: { id: appliedCoupon.id }, data: { usedCount: { decrement: 1 } } }));
+    }
+
     // Take the loyalty credit off the customer's balance (guarded so two parallel orders can't both spend it).
     if (loyaltyCreditUsed > 0) {
       const taken = await this.prisma.loyaltyAccount.updateMany({
         where: { userId, walletBalance: { gte: loyaltyCreditUsed } },
         data: { walletBalance: { decrement: loyaltyCreditUsed } },
       });
-      if (taken.count === 0) {
-        await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
-        throw new BadRequestException('Your wallet credit is no longer available. Please try again.');
-      }
+      if (taken.count === 0) await rollback('Your wallet money is no longer available. Please try again.');
       const acct = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
-      await this.prisma.loyaltyTransaction.create({
+      const tx = await this.prisma.loyaltyTransaction.create({
         data: { accountId: acct!.id, type: 'CREDIT_USED', points: 0, amount: loyaltyCreditUsed, description: `Wallet credit used on order ${order.orderNumber.slice(0, 8).toUpperCase()} [order ${order.id}]` },
+      });
+      undo.push(async () => {
+        await this.prisma.loyaltyAccount.update({ where: { userId }, data: { walletBalance: { increment: loyaltyCreditUsed } } });
+        await this.prisma.loyaltyTransaction.delete({ where: { id: tx.id } });
+      });
+    }
+
+    // Nothing left to pay (wallet money / coupon covered it all): the order is paid as it stands.
+    if (Number(order.totalAmount) <= 0 && data.paymentMethod !== 'WALLET') {
+      await this.prisma.payment.create({
+        data: { orderId: order.id, provider: loyaltyCreditUsed > 0 ? 'LOYALTY_WALLET' : 'NO_PAYMENT_DUE', amount: 0, status: PaymentStatus.CAPTURED },
       });
     }
 
@@ -388,19 +436,10 @@ export class OrdersService {
           await tx.wallet.update({ where: { id: w.id }, data: { balance: newBalance } });
           await tx.payment.create({ data: { orderId: order.id, provider: 'WALLET', amount, status: PaymentStatus.CAPTURED } });
         });
-      } catch (err) {
+      } catch (err: any) {
         // Funds vanished between the check and the debit: don't leave an unpaid wallet order behind.
-        await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
-        throw err;
+        await rollback(err?.message || 'Wallet payment failed. Please choose another payment method.');
       }
-    }
-
-    // Increment coupon usage if applied
-    if (appliedCoupon) {
-      await this.prisma.coupon.update({
-        where: { id: appliedCoupon.id },
-        data: { usedCount: { increment: 1 } },
-      });
     }
 
     await this.prisma.cartItem.deleteMany({ where: { cartId } });
@@ -571,7 +610,7 @@ export class OrdersService {
     const orders = await this.prisma.order.findMany({
       where,
       include: {
-        items: { include: { product: { select: { id: true, title: true, thumbnail: true } } } },
+        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true } } } },
         payment: { include: { refunds: { orderBy: { createdAt: 'desc' } } } },
         deliveryPartner: true,
         deliveryTracking: { include: { events: { orderBy: { occurredAt: 'desc' } } } },
@@ -580,6 +619,34 @@ export class OrdersService {
       orderBy: { createdAt: 'desc' },
     });
     return orders.map((o) => this.withVariantDetails(o));
+  }
+
+  /** Every order holding the product: its lines for that product (one per variant) plus the order's totals. */
+  async ordersContainingProduct(productId: string) {
+    const orders = await this.prisma.order.findMany({
+      where: { items: { some: { productId } } },
+      select: {
+        id: true, orderNumber: true, status: true, totalAmount: true, createdAt: true,
+        user: { select: { id: true, firstName: true, lastName: true, email: true, companyName: true } },
+        items: { where: { productId }, select: { quantity: true, unitPrice: true, totalPrice: true, metadata: true, variantId: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const rows = orders.map((o) => ({
+      ...o,
+      quantity: o.items.reduce((s, i) => s + i.quantity, 0),
+      productTotal: o.items.reduce((s, i) => s + Number(i.totalPrice), 0),
+      items: o.items.map((i) => ({ ...i, variantLabel: (i.metadata as any)?.variant?.label ?? null })),
+    }));
+    const active = rows.filter((r) => r.status !== 'CANCELLED' && r.status !== 'REFUNDED');
+    return {
+      orders: rows,
+      summary: {
+        orderCount: rows.length,
+        unitsSold: active.reduce((s, r) => s + r.quantity, 0),
+        revenue: Math.round(active.reduce((s, r) => s + r.productTotal, 0) * 100) / 100,
+      },
+    };
   }
 
   async findById(id: string, userId?: string) {

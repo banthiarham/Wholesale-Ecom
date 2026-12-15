@@ -12,6 +12,7 @@ import { saveAs } from "file-saver"
 import { formatPrice } from "@/lib/utils"
 import { SkeletonTable } from "@/components/admin/Skeleton"
 import RolePriceTable from "@/components/admin/RolePriceTable"
+import ProductOrdersTab from "@/components/admin/ProductOrdersTab"
 import BulkDataModal from "@/components/admin/BulkDataModal"
 import ProductVariantsEditor, { VariantEditorState, emptyVariantState, validateVariantState, variantStateFromProduct } from "@/components/admin/ProductVariantsEditor"
 import { ProductFilterBar, ProductFilterState, SortKey, applyProductFilters, defaultFilters, uniqueCompanies } from "@/components/admin/ProductFilters"
@@ -24,6 +25,7 @@ interface Product {
   description: string | null
   unitPrice: number
   compareAtPrice: number | null
+  costPrice?: number | string | null
   moq: number
   inventoryQuantity: number
   reservedQuantity: number
@@ -78,7 +80,7 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
   const [variantState, setVariantState] = useState<VariantEditorState>(emptyVariantState)
   const [variantsLoading, setVariantsLoading] = useState(false)
   const [savingCat, setSavingCat] = useState(false)
-  const [formTab, setFormTab] = useState<"details" | "variants" | "roles">("details")
+  const [formTab, setFormTab] = useState<"details" | "variants" | "roles" | "orders">("details")
   const inputCls = "px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
 
   // Bulk edit state (CSV download/upload)
@@ -94,6 +96,7 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
     sku: "",
     unitPrice: "",
     compareAtPrice: "",
+    costPrice: "",
     companyName: "",
     hsnCode: "",
     sizeGb: "",
@@ -199,6 +202,8 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
       ...form,
       unitPrice: Number(form.unitPrice),
       compareAtPrice: form.compareAtPrice ? Number(form.compareAtPrice) : undefined,
+      // Blank clears the cost price on edit.
+      costPrice: form.costPrice !== "" ? Number(form.costPrice) : editingProduct ? null : undefined,
       companyName: form.companyName.trim(),
       hsnCode: form.hsnCode.trim(),
       sizeGb: form.sizeGb !== "" ? Number(form.sizeGb) : undefined,
@@ -266,6 +271,7 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
           options: r.options,
           sku: r.sku.trim(),
           price: Number(r.price),
+          costPrice: r.costPrice.trim() === "" ? null : Number(r.costPrice),
           inventoryQuantity: Number(r.inventoryQuantity),
           images: r.imageKeys
             .map((k) => imageItems.find((it) => it.key === k))
@@ -374,6 +380,7 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
       sku: p.sku || "",
       unitPrice: String(p.unitPrice),
       compareAtPrice: p.compareAtPrice ? String(p.compareAtPrice) : "",
+      costPrice: p.costPrice != null ? String(Number(p.costPrice)) : "",
       companyName: p.companyName || "",
       hsnCode: p.hsnCode || "",
       sizeGb: p.sizeGb != null ? String(p.sizeGb) : "",
@@ -564,7 +571,8 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
               { id: "details", label: "Product Details", badge: null },
               { id: "variants", label: "Variants", badge: hasVariants ? String(variantState.rows.length) : null },
               { id: "roles", label: "Role Pricing", badge: null },
-            ] as { id: "details" | "variants" | "roles"; label: string; badge: string | null }[]).map((t) => (
+              ...(editingProduct ? [{ id: "orders", label: "Orders", badge: null }] : []),
+            ] as { id: "details" | "variants" | "roles" | "orders"; label: string; badge: string | null }[]).map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -610,6 +618,9 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
               {!hasVariants && <FormField label="Unit Price (Rs.)" required hint="Selling price per unit">
                 <input required type="number" step="0.01" placeholder="Unit Price" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className={inputCls} />
               </FormField>}
+              <FormField label="Cost Price (Rs.)" hint={costHint(form.costPrice, form.unitPrice, hasVariants)}>
+                <input type="number" min="0" step="0.01" placeholder="What you paid per unit" value={form.costPrice} onChange={(e) => setForm({ ...form, costPrice: e.target.value })} className={inputCls} />
+              </FormField>
               <FormField label="Compare At Price (Rs.)" hint="Original / MRP price, shown struck through">
                 <input type="number" step="0.01" placeholder="Compare At Price" value={form.compareAtPrice} onChange={(e) => setForm({ ...form, compareAtPrice: e.target.value })} className={inputCls} />
               </FormField>
@@ -707,7 +718,7 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
                       onChange={setVariantState}
                       pool={imageItems}
                       onAddFiles={addFilesToPool}
-                      defaults={{ skuBase: form.sku || form.handle, price: form.unitPrice }}
+                      defaults={{ skuBase: form.sku || form.handle, price: form.unitPrice, costPrice: form.costPrice }}
                     />
                   )}
                 </div>
@@ -734,6 +745,9 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
                 <p className="text-sm text-gray-500 dark:text-gray-400 py-6 text-center">Save the product first, then come back to set role pricing and each role&apos;s minimum order quantity.</p>
               )}
             </div>
+
+            {/* ── Tab 4: Orders containing this product (read-only) ── */}
+            {editingProduct && formTab === "orders" && <ProductOrdersTab productId={editingProduct.id} />}
 
             <div className="flex justify-end gap-3 pt-3 border-t border-gray-100 dark:border-gray-800">
               <button type="button" onClick={closeForm} className="px-4 py-2 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-lg text-sm">Cancel</button>
@@ -844,3 +858,14 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
   )
 }
 
+
+/** Hint under the cost price field: the margin the current price gives. */
+function costHint(cost: string, price: string, hasVariants: boolean) {
+  const c = Number(cost)
+  if (cost === "" || !(c > 0)) return "Purchase cost per unit. Category margins set the price from it."
+  if (hasVariants) return "Used by every variant that has no cost of its own."
+  const p = Number(price)
+  if (!(p >= 0) || price === "") return "Purchase cost per unit."
+  const m = ((p - c) / c) * 100
+  return `Margin at the current price: ${m.toFixed(1)}% (₹${(p - c).toFixed(2)} per unit)`
+}
