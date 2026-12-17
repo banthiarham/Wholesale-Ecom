@@ -74,6 +74,21 @@ export class LedgerService {
     return this.getLedger(userId);
   }
 
+  /**
+   * Balances for an invoice, as of now: Current Balance is everything the customer owes; Previous Balance is
+   * that without what is still unpaid on this invoice. Positive = the customer owes us (Dr), negative = advance (Cr).
+   */
+  async getInvoiceBalance(orderId: string, ownerId?: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, include: { payment: { include: { receipts: true } } } });
+    if (!order || (ownerId && order.userId !== ownerId)) throw new NotFoundException('Order not found');
+    const { summary } = await this.getLedger(order.userId);
+    const paid = PaymentReceiptsService.summarize(Number(order.totalAmount), order.payment as any).paid;
+    const open = order.status !== 'CANCELLED' && order.payment?.status !== 'REFUNDED';
+    const due = open ? Math.max(0, Number(order.totalAmount) - paid) : 0;
+    const current = round2(summary.totalOutstanding);
+    return { previous: round2(current - due), current, paid: round2(paid) };
+  }
+
   async getLedger(userId: string, filters: LedgerFilters = {}) {
     const dateFilter =
       filters.from || filters.to

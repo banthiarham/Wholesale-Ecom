@@ -33,6 +33,7 @@ interface OrderDetail {
   taxAmount?: number | null
   shippingAmount?: number | null
   discountAmount?: number | null
+  walletAmount?: number | string | null
   roundOffAmount?: number | null
   createdAt: string
   deliveredAt?: string | null
@@ -431,8 +432,9 @@ export default function AdminOrderDetailPage() {
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Shipping</span><span className={shippingFee === 0 ? "text-green-600 dark:text-green-400" : "text-gray-900 dark:text-gray-100"}>{shippingFee === 0 ? "Free" : formatPrice(shippingFee)}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">GST / Taxes</span><span className="text-gray-900 dark:text-gray-100">{formatPrice(taxAmount)}</span></div>
                 {roundOffAmount !== 0 && <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Round off</span><span className="text-gray-900 dark:text-gray-100">{roundOffAmount > 0 ? "" : "-"}{formatPrice(Math.abs(roundOffAmount))}</span></div>}
+                {Number(order.walletAmount ?? 0) > 0 && <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Paid from wallet</span><span className="text-green-600 dark:text-green-400">-{formatPrice(Number(order.walletAmount))}</span></div>}
                 <div className="flex justify-between border-t border-gray-100 dark:border-gray-800 pt-2 text-base font-bold">
-                  <span className="text-gray-900 dark:text-gray-100">Grand Total</span>
+                  <span className="text-gray-900 dark:text-gray-100">{Number(order.walletAmount ?? 0) > 0 ? "To pay" : "Grand Total"}</span>
                   <span className="text-primary-700 dark:text-primary-400">{formatPrice(Number(order.totalAmount))}</span>
                 </div>
               </div>

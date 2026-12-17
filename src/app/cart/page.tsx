@@ -18,6 +18,9 @@ interface CartItem {
   id: string; quantity: number; unitPrice: number
   product: { id: string; title: string; handle: string; sku: string | null; thumbnail: string | null; moq: number; inventoryQuantity: number; unitPrice: string; compareAtPrice: string | null; tierPrices: TierPrice[] }
 }
+/** The coupon applied in the cart, carried to checkout for this browser tab. */
+const CART_COUPON_KEY = "cartCoupon"
+
 interface Totals { subtotal: number; itemCount: number; tax: number; shipping: number; couponDiscount: number; couponApplied: string | null; total: number }
 interface CartData { cart: { id: string; items: CartItem[] }; totals: Totals }
 
@@ -108,7 +111,7 @@ export default function CartPage() {
     if (couponCode && data) {
       fetch("/api/cart/coupon", { method: "POST", headers: couponHeaders(), body: JSON.stringify({ code: couponCode }) })
         .then((res) => res.json())
-        .then((result) => { if (result.valid) { setCouponDiscount(result.discountAmount) } else { setCouponCode(null); setCouponDiscount(0); setCouponError(result.message) } })
+        .then((result) => { if (result.valid) { setCouponDiscount(result.discountAmount) } else { setCouponCode(null); setCouponDiscount(0); setCouponError(result.message); sessionStorage.removeItem(CART_COUPON_KEY) } })
     }
   }
 
@@ -117,11 +120,19 @@ export default function CartPage() {
     try {
       const res = await fetch("/api/cart/coupon", { method: "POST", headers: couponHeaders(), body: JSON.stringify({ code }) })
       const result = await res.json()
-      if (result.valid) { setCouponCode(code.toUpperCase()); setCouponDiscount(result.discountAmount) } else { setCouponError(result.message) }
+      if (result.valid) { setCouponCode(code.toUpperCase()); setCouponDiscount(result.discountAmount); sessionStorage.setItem(CART_COUPON_KEY, code.toUpperCase()) } else { setCouponError(result.message) }
     } catch (err) { setCouponError("Failed to apply coupon") } finally { setCouponLoading(false) }
   }
 
-  const handleRemoveCoupon = () => { setCouponCode(null); setCouponDiscount(0); setCouponError("") }
+  const handleRemoveCoupon = () => { setCouponCode(null); setCouponDiscount(0); setCouponError(""); sessionStorage.removeItem(CART_COUPON_KEY) }
+
+  // A coupon applied earlier in this visit (here or at checkout) is applied again when the cart loads.
+  useEffect(() => {
+    if (!data || couponCode) return
+    const saved = sessionStorage.getItem(CART_COUPON_KEY)
+    if (saved) handleApplyCoupon(saved)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!data])
 
   const totals = data?.totals ?? { subtotal: 0, itemCount: 0, tax: 0, shipping: 0, total: 0 }
 
@@ -139,12 +150,16 @@ export default function CartPage() {
     return sum + applicableTier.discountValue * item.quantity
   }, 0)
   const extraChargesTotal = extraCharges.reduce((sum, ec) => sum + ec.chargeAmount, 0)
-  const ruleTaxTotal = taxes.reduce((sum, tax) => sum + (totals.subtotal * tax.taxRate) / 100, 0)
+  // Discounts come off before GST: tax is charged on the discounted (taxable) value.
+  const discountsBeforeTax = ruleProductSavings + ruleCartSavings + paymentSavings + qtyDiscountSavings + couponDiscount
+  const taxableValue = Math.round(Math.max(0, totals.subtotal - discountsBeforeTax) * 100) / 100
+  const taxShare = totals.subtotal > 0 ? taxableValue / totals.subtotal : 0
+  const ruleTaxTotal = taxes.reduce((sum, tax) => sum + (taxableValue * tax.taxRate) / 100, 0)
   // Falls back to the backend's rule-engine-computed totals.tax when the client-side rules
   // hook has no taxes yet (e.g. guest carts, since /rules/evaluate requires auth) — matches
   // the same fallback the Tax row below already renders, so the grand total never silently
   // drops the tax that's visibly listed above it.
-  const effectiveTax = taxes.length > 0 ? ruleTaxTotal : totals.tax
+  const effectiveTax = taxes.length > 0 ? ruleTaxTotal : totals.tax * taxShare
   const effectiveShipping = shipping ? shipping.cost : totals.shipping
   const adjustedTotal = Math.max(0, totals.subtotal - ruleProductSavings - ruleCartSavings - paymentSavings - qtyDiscountSavings - couponDiscount + extraChargesTotal + effectiveTax + effectiveShipping)
   // Loyalty-reward lines are free and shown in their own box, so they don't count as wholesale savings.
@@ -339,7 +354,7 @@ export default function CartPage() {
           <div className="lg:col-span-1 sticky-rail">
             <CartSummary
               subtotal={totals.subtotal} itemCount={totals.itemCount}
-              tax={effectiveTax}
+              tax={effectiveTax} taxableValue={taxableValue}
               shipping={effectiveShipping} couponDiscount={couponDiscount}
               couponCode={couponCode} total={adjustedTotal}
               totalSavings={totalSavings} contractSavings={discountBreakdown.contract}

@@ -286,9 +286,22 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify(body),
         })
+        const saved = await res.json().catch(() => ({}))
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}))
-          throw new Error(Array.isArray(err.message) ? err.message.join(", ") : err.message || `Server returned ${res.status}`)
+          throw new Error(Array.isArray(saved.message) ? saved.message.join(", ") : saved.message || `Server returned ${res.status}`)
+        }
+        // The cost price changed, but some selling prices were typed by hand: ask before replacing them.
+        const kept: { key: string; label: string; current: number | null; next: number }[] = saved.marginKept ?? saved.product?.marginKept ?? []
+        if (kept.length) {
+          const lines = kept.map((k) => `${k.label}: ₹${k.current ?? "—"} → ₹${k.next}`).join("\n")
+          if (window.confirm(`The cost price changed. These selling prices were typed by hand, so they were kept:\n\n${lines}\n\nReplace them with the margin prices? (Cancel keeps your prices.)`)) {
+            const r = await fetch("/api/categories/admin/products/reprice", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ productIds: [editingProduct.id], replace: kept.map((k) => k.key) }),
+            })
+            if (!r.ok) alert("Could not replace the prices. You can do it from the category page.")
+          }
         }
       } else {
         const res = await fetch("/api/products", {

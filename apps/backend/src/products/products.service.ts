@@ -263,7 +263,7 @@ export class ProductsService {
     const plan = hasVariants === true ? await this.validateVariants(id, variantOptions, variants) : null;
     const before = await this.prisma.product.findUnique({
       where: { id },
-      select: { costPrice: true, categoryId: true, variants: { select: { id: true, costPrice: true } } },
+      select: { costPrice: true, categoryId: true, unitPrice: true, hasVariants: true, variants: { select: { id: true, costPrice: true, price: true } } },
     });
     const updated = await this.prisma.$transaction(async (tx) => {
       if (tierPrices) await tx.tierPrice.deleteMany({ where: { productId: id } });
@@ -283,10 +283,22 @@ export class ProductsService {
       else if (hasVariants === false) await this.applyVariants(tx, id, { options: [], variants: [] }, false);
       return tx.product.findUnique({ where: { id }, include: this.writeInclude });
     });
-    // Cost price or main category changed: the product follows its category margins again.
+    // A selling price the admin changed here is their own: margin changes ask before replacing it.
+    if (before && updated) {
+      const n = (v: any) => (v === null || v === undefined ? null : Number(v));
+      if (!(updated as any).hasVariants && rest.unitPrice !== undefined && n(before.unitPrice) !== n(updated.unitPrice)) {
+        await this.prisma.product.update({ where: { id }, data: { priceManual: true } });
+      }
+      const oldPrices = new Map(before.variants.map((v) => [v.id, n(v.price)]));
+      const typed = ((updated as any).variants || []).filter((v: any) => oldPrices.has(v.id) && oldPrices.get(v.id) !== n(v.price)).map((v: any) => v.id);
+      if (typed.length) await this.prisma.productVariant.updateMany({ where: { id: { in: typed } }, data: { priceManual: true } });
+    }
+    // Cost price or main category changed: the product follows its category margins again. Prices typed
+    // by hand are kept and returned as marginKept, so the form can ask whether to replace them.
     if (before && updated && this.costOrCategoryChanged(before, updated)) {
       const r = await this.margins.repriceProducts([id]);
-      if (r.repriced) return this.prisma.product.findUnique({ where: { id }, include: this.writeInclude });
+      const fresh = r.repriced ? await this.prisma.product.findUnique({ where: { id }, include: this.writeInclude }) : updated;
+      return { ...fresh, marginKept: r.kept };
     }
     return updated;
   }
@@ -1368,7 +1380,10 @@ export class ProductsService {
         const inventoryQuantity = row.inventoryQuantity !== undefined && row.inventoryQuantity !== '' ? Number(row.inventoryQuantity) : undefined;
         const status = (row.status || row.Status || '').toString().trim().toUpperCase();
 
-        if (unitPrice !== undefined && !isNaN(unitPrice)) data.unitPrice = unitPrice;
+        if (unitPrice !== undefined && !isNaN(unitPrice)) {
+          data.unitPrice = unitPrice;
+          if (Number((product as any).unitPrice) !== unitPrice) data.priceManual = true;
+        }
         if (compareAtPrice !== undefined && !isNaN(compareAtPrice)) data.compareAtPrice = compareAtPrice;
         if (costPrice !== undefined && !isNaN(costPrice) && costPrice >= 0) data.costPrice = costPrice;
         if (moq !== undefined && !isNaN(moq) && moq > 0) data.moq = moq;

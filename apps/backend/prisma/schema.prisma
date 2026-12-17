@@ -291,6 +291,8 @@ model Product {
   compareAtPrice    Decimal?      @db.Decimal(12, 2)
   // Purchase cost per unit (what the business paid). Same for every role; margins are applied on top of it.
   costPrice         Decimal?      @db.Decimal(12, 2)
+  // True when the admin typed this selling price: margin changes ask before replacing it.
+  priceManual       Boolean       @default(false)
   status            ProductStatus @default(DRAFT)
   inventoryQuantity Int           @default(0)
   reservedQuantity  Int           @default(0)
@@ -360,6 +362,7 @@ model ProductVariant {
   price             Decimal  @db.Decimal(12, 2)
   // Own purchase cost; null = use the product's cost price.
   costPrice         Decimal? @db.Decimal(12, 2)
+  priceManual       Boolean  @default(false)
   inventoryQuantity Int      @default(0)
   reservedQuantity  Int      @default(0)
   // The variant's own gallery (shown instead of the product's images when the variant is selected).
@@ -548,8 +551,13 @@ model Order {
   sgstAmount      Decimal?    @db.Decimal(12, 2)
   igstAmount      Decimal?    @db.Decimal(12, 2)
   shippingAmount  Decimal?    @db.Decimal(12, 2)
+  // Discounts (coupon, offers, admin discount) come off before GST: GST is charged on taxableAmount.
   discountAmount  Decimal?    @db.Decimal(12, 2)
   roundOffAmount  Decimal?    @db.Decimal(12, 2)
+  /// subtotal - discountAmount, the value GST was charged on. Null on orders made before this was stored.
+  taxableAmount   Decimal?    @db.Decimal(12, 2)
+  /// Paid from the customer's loyalty wallet. A payment, not a discount: totalAmount is what is left to pay.
+  walletAmount    Decimal     @default(0) @db.Decimal(12, 2)
   currency        String      @default("INR")
   shippingAddress Json?
   billingAddress  Json?
@@ -590,6 +598,8 @@ model OrderItem {
   product    Product @relation(fields: [productId], references: [id])
   quantity   Int
   unitPrice  Decimal @db.Decimal(12, 2)
+  /// Line discount in % of the price before GST (the invoice's Disc. % column). totalPrice is after it.
+  discountPercent Decimal @default(0) @db.Decimal(5, 2)
   totalPrice Decimal @db.Decimal(12, 2)
   metadata   Json?
   // Variant bought (null for products without variants). Its label and SKU are also copied
@@ -912,8 +922,9 @@ model LoyaltyMilestone {
 
 model LoyaltyRewardClaim {
   id           String           @id @default(uuid())
-  milestoneId  String
-  milestone    LoyaltyMilestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+  // Null once the admin deletes the milestone: the claim (and what it gave) is kept.
+  milestoneId  String?
+  milestone    LoyaltyMilestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
   userId       String
   // Which time the milestone was reached (1 for one-off milestones; 1, 2, 3... for repeating ones).
   occurrence   Int
@@ -1377,6 +1388,8 @@ model RolePrice {
   roleId    String
   role      Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
   price     Decimal @db.Decimal(12, 2)
+  // Set on a role's prices when the admin typed them (see Product.priceManual).
+  priceManual Boolean @default(false)
   minQty    Int     @default(1)
   isActive  Boolean @default(true)
 

@@ -30,6 +30,7 @@ interface OrderDetail {
   shippingAmount?: number | null
   discountAmount?: number | null
   roundOffAmount?: number | null
+  walletAmount?: number | string | null
   currency: string
   createdAt: string
   updatedAt: string
@@ -697,7 +698,10 @@ export default function OrderDetailPage() {
                   {roundOffAmount !== 0 && (
                     <div className="flex justify-between"><span>Round off</span><span className="text-gray-900">{roundOffAmount > 0 ? "+" : "-"}{formatPrice(Math.abs(roundOffAmount))}</span></div>
                   )}
-                  <div className="flex justify-between text-base font-bold pt-2 border-t border-gray-100"><span className="text-gray-900">Grand Total</span><span className="text-primary-700">{formatPrice(Number(order.totalAmount))}</span></div>
+                  {Number(order.walletAmount ?? 0) > 0 && (
+                    <div className="flex justify-between"><span>Paid from wallet</span><span className="text-green-600 font-medium">-{formatPrice(Number(order.walletAmount))}</span></div>
+                  )}
+                  <div className="flex justify-between text-base font-bold pt-2 border-t border-gray-100"><span className="text-gray-900">{Number(order.walletAmount ?? 0) > 0 ? "To pay" : "Grand Total"}</span><span className="text-primary-700">{formatPrice(Number(order.totalAmount))}</span></div>
                 </div>
               </div>
 

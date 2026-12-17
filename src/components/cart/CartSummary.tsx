@@ -26,6 +26,8 @@ interface CartSummaryProps {
   paymentMethodDiscount?: { discountAmount: number; ruleName: string } | null
   qtyDiscountSavings?: number
   extraCharges?: { chargeAmount: number; chargeLabel: string; ruleName: string }[]
+  /** Value GST is charged on: the subtotal after discounts (defaults to the subtotal). */
+  taxableValue?: number
   taxes?: { taxRate: number; taxLabel: string; ruleName: string; taxType: "CGST_SGST" | "IGST"; cgstRate: number; sgstRate: number; igstRate: number }[]
   shippingOverride?: { shippingType: string; cost: number; ruleName: string } | null
   bogoFreeItems?: { freeProductId: string; freeQuantity: number; ruleName: string }[]
@@ -48,12 +50,13 @@ export default function CartSummary({
   tierSavings = 0, appliedRoleName, ruleProductSavings = 0,
   ruleCartSavings = 0, ruleDiscountLabels = [],
   paymentMethodDiscount, qtyDiscountSavings = 0,
-  extraCharges = [], taxes = [], shippingOverride,
+  extraCharges = [], taxes = [], shippingOverride, taxableValue,
   bogoFreeItems = [], checkoutRestrictions = [],
   minimumOrderQuantities = [], maximumOrderQuantities = [],
   cartItems = [], discountLabels = [], packageSavings = 0,
   onApplyCoupon, onRemoveCoupon, couponLoading, couponError,
 }: CartSummaryProps) {
+  const taxBase = taxableValue ?? subtotal
   const [code, setCode] = useState("")
 
   const isCheckoutBlocked = checkoutRestrictions.some(cr => cr.restricted)
@@ -158,17 +161,17 @@ export default function CartSummary({
             t.taxType === "IGST" ? (
               <div key={i} className="flex justify-between">
                 <span className="text-gray-500">IGST ({t.igstRate}%)</span>
-                <span className="font-medium text-gray-900">{formatPrice((subtotal * t.igstRate) / 100)}</span>
+                <span className="font-medium text-gray-900">{formatPrice((taxBase * t.igstRate) / 100)}</span>
               </div>
             ) : (
               <Fragment key={i}>
                 <div className="flex justify-between">
                   <span className="text-gray-500">CGST ({t.cgstRate}%)</span>
-                  <span className="font-medium text-gray-900">{formatPrice((subtotal * t.cgstRate) / 100)}</span>
+                  <span className="font-medium text-gray-900">{formatPrice((taxBase * t.cgstRate) / 100)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-500">SGST ({t.sgstRate}%)</span>
-                  <span className="font-medium text-gray-900">{formatPrice((subtotal * t.sgstRate) / 100)}</span>
+                  <span className="font-medium text-gray-900">{formatPrice((taxBase * t.sgstRate) / 100)}</span>
                 </div>
               </Fragment>
             )

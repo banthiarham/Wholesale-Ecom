@@ -267,8 +267,9 @@ export default function CheckoutPage() {
       .catch(() => {})
   }, [user])
 
-  const applyCoupon = async () => {
-    if (!couponCode || !cart) return
+  const applyCoupon = async (codeArg?: string) => {
+    const code = (codeArg ?? couponCode).trim()
+    if (!code || !cart) return
     setCouponError("")
     try {
       // Checked against this cart and account, so personal (loyalty) and product coupons work too.
@@ -276,19 +277,29 @@ export default function CheckoutPage() {
       const res = await fetch("/api/cart/coupon", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-session-id": getCartSessionId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ code: couponCode }),
+        body: JSON.stringify({ code }),
       })
       const result = await res.json()
       if (result.valid) {
         setCouponDiscount(result.discountAmount)
+        sessionStorage.setItem("cartCoupon", code.toUpperCase())
       } else {
         setCouponDiscount(0)
         setCouponError(result.message)
+        sessionStorage.removeItem("cartCoupon")
       }
     } catch (err) {
       setCouponError("Failed to validate coupon")
     }
   }
+
+  // The coupon applied in the cart comes along to checkout (checked again against this cart).
+  useEffect(() => {
+    if (!cart || couponCode) return
+    const saved = sessionStorage.getItem("cartCoupon")
+    if (saved) { setCouponCode(saved); applyCoupon(saved) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!cart])
 
   const openRazorpayCheckout = (data: any) => {
     const script = document.createElement("script")
@@ -451,6 +462,7 @@ export default function CheckoutPage() {
       }
 
       const orderId = data.order.id
+      sessionStorage.removeItem("cartCoupon")
       window.dispatchEvent(new Event("cart-updated"))
 
       // Wallet money (and/or a coupon) covered the whole order: nothing left to pay.
@@ -563,11 +575,6 @@ export default function CheckoutPage() {
     return sum + applicableTier.discountValue * item.quantity
   }, 0)
   const extraChargesTotal = extraCharges.reduce((sum, ec) => sum + ec.chargeAmount, 0)
-  const ruleTaxTotal = taxes.reduce((sum, tax) => sum + (((tax as any).base ?? totals.subtotal) * tax.taxRate) / 100, 0)
-  // Falls back to the backend's rule-engine-computed totals.tax when the client-side rules
-  // hook has no taxes yet, matching the Tax row's own fallback below — keeps this total in
-  // sync with the cart page's total instead of silently dropping tax.
-  const effectiveTax = taxes.length > 0 ? ruleTaxTotal : totals.tax
   const effectiveShipping = shipping ? shipping.cost : totals.shipping
   const pointsValue = usePoints ? pointsToRedeem : 0
 
@@ -592,8 +599,21 @@ export default function CheckoutPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paymentMethod])
 
+  // Discounts come off before GST, as on the server: each tax base shrinks by the discounted share of the
+  // subtotal, so GST is charged on the taxable value. Wallet money is a payment, so it is not included here.
+  const discountsBeforeTax = ruleProductSavings + ruleCartSavings + paymentSavings + qtyDiscountSavings + couponDiscount + bankOfferDiscount
+  const taxableValue = Math.round(Math.max(0, totals.subtotal - discountsBeforeTax) * 100) / 100
+  const taxShare = totals.subtotal > 0 ? taxableValue / totals.subtotal : 0
+  const taxBase = (tax: any) => (tax.base ?? totals.subtotal) * taxShare
+  const r2 = (n: number) => Math.round(n * 100) / 100
+  const ruleTaxTotal = r2(taxes.reduce((s, t) => s + (taxBase(t) * t.cgstRate) / 100, 0))
+    + r2(taxes.reduce((s, t) => s + (taxBase(t) * t.sgstRate) / 100, 0))
+    + r2(taxes.reduce((s, t) => s + (taxBase(t) * t.igstRate) / 100, 0))
+  // Falls back to the backend's rule-engine-computed totals.tax when the client-side rules hook has no taxes yet.
+  const effectiveTax = taxes.length > 0 ? ruleTaxTotal : r2(totals.tax * taxShare)
+
   // Order total before wallet money, rounded the same way the server rounds it.
-  const preRoundTotal = Math.max(0, totals.subtotal - ruleProductSavings - ruleCartSavings - paymentSavings - qtyDiscountSavings - couponDiscount - bankOfferDiscount - pointsValue + extraChargesTotal + effectiveTax + effectiveShipping)
+  const preRoundTotal = Math.max(0, r2(taxableValue - pointsValue + extraChargesTotal + effectiveTax + effectiveShipping))
   const roundOffAmount = roundOffEnabled ? Math.round(preRoundTotal) - preRoundTotal : 0
   const payableBeforeWallet = Math.round((preRoundTotal + roundOffAmount) * 100) / 100
   // Wallet money pays all or part of it; whatever is left is paid with the chosen payment method.
@@ -1172,24 +1192,24 @@ export default function CheckoutPage() {
                   tax.taxType === "IGST" ? (
                     <div key={i} className="flex justify-between">
                       <span className="text-gray-600">IGST ({tax.igstRate}%)</span>
-                      <span className="font-medium">{formatPrice((totals.subtotal * tax.igstRate) / 100)}</span>
+                      <span className="font-medium">{formatPrice((taxBase(tax) * tax.igstRate) / 100)}</span>
                     </div>
                   ) : (
                     <Fragment key={i}>
                       <div className="flex justify-between">
                         <span className="text-gray-600">CGST ({tax.cgstRate}%)</span>
-                        <span className="font-medium">{formatPrice((totals.subtotal * tax.cgstRate) / 100)}</span>
+                        <span className="font-medium">{formatPrice((taxBase(tax) * tax.cgstRate) / 100)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-600">SGST ({tax.sgstRate}%)</span>
-                        <span className="font-medium">{formatPrice((totals.subtotal * tax.sgstRate) / 100)}</span>
+                        <span className="font-medium">{formatPrice((taxBase(tax) * tax.sgstRate) / 100)}</span>
                       </div>
                     </Fragment>
                   )
                 )) : ruleTaxTotal === 0 && (
                   <div className="flex justify-between">
                     <span className="text-gray-600">Tax (18% GST)</span>
-                    <span className="font-medium">{formatPrice(totals.tax)}</span>
+                    <span className="font-medium">{formatPrice(effectiveTax)}</span>
                   </div>
                 )}
                 {shipping ? (
@@ -1218,7 +1238,7 @@ export default function CheckoutPage() {
 
               <div className="mt-4 flex gap-2">
                 <input type="text" placeholder="Coupon code" value={couponCode} onChange={(e) => setCouponCode(e.target.value)} className="input-base flex-1" />
-                <button onClick={applyCoupon} disabled={!couponCode} className="px-4 rounded-xl bg-primary-600 text-white hover:bg-primary-700 transition-all duration-200 disabled:opacity-50 font-medium shrink-0"><Tag size={16} /></button>
+                <button onClick={() => applyCoupon()} disabled={!couponCode} className="px-4 rounded-xl bg-primary-600 text-white hover:bg-primary-700 transition-all duration-200 disabled:opacity-50 font-medium shrink-0"><Tag size={16} /></button>
               </div>
               {couponError && <p className="text-xs text-red-500 mt-1">{couponError}</p>}
 

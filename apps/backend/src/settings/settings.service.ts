@@ -84,6 +84,8 @@ export class SettingsService {
       deliveryTerms: all.invoiceDeliveryTerms || '',
       // Invoice-only logo; the invoice falls back to the site logo when this is empty.
       logoUrl: all.invoiceLogoUrl || '',
+      pan: all.businessPan || '',
+      jurisdiction: all.invoiceJurisdiction || '',
       bank,
     };
   }
@@ -122,6 +124,10 @@ export class SettingsService {
       invoiceBankGatewayId: '',
       invoiceDeliveryTerms: '',
       invoiceLogoUrl: '',
+      businessAddress: '',
+      businessGstin: '',
+      businessPan: '',
+      invoiceJurisdiction: '',
     };
   }
 

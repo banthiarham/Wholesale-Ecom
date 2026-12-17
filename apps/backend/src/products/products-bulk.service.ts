@@ -96,7 +96,7 @@ export class ProductsBulkService {
    * Applies an edited export. Rows are matched by ID (or SKU). An empty cell leaves the field as it is, "-" clears
    * the optional ones (compare-at price, tier prices, a role price). Rows with a "Variant SKU" update that variant.
    */
-  async importCsv(buffer: Buffer): Promise<{ updated: number; variantsUpdated: number; unchanged: number; errors: string[] }> {
+  async importCsv(buffer: Buffer): Promise<{ updated: number; variantsUpdated: number; unchanged: number; errors: string[]; marginKept: number }> {
     const sheet = await parseSheet(buffer);
     const roles = await this.prisma.role.findMany();
     const roleByKey = new Map<string, { id: string; name: string }>();
@@ -163,6 +163,8 @@ export class ProductsBulkService {
           if (vdata.isActive === variant.isActive) delete vdata.isActive;
           if ('costPrice' in vdata && (variant.costPrice === null ? null : Number(variant.costPrice)) === vdata.costPrice) delete vdata.costPrice;
           if (Object.keys(vdata).length === 0) { unchanged++; continue; }
+          // A price typed in the sheet is the admin's own: margin changes ask before replacing it.
+          if (vdata.price !== undefined) vdata.priceManual = true;
           await this.prisma.productVariant.update({ where: { id: variant.id }, data: vdata });
           await syncProductFromVariants(this.prisma, product.id);
           if ('costPrice' in vdata) repriceIds.add(product.id);
@@ -203,6 +205,7 @@ export class ProductsBulkService {
         if (unitPrice !== undefined && !product.hasVariants) {
           if (Number.isNaN(unitPrice) || unitPrice < 0) bad('invalid Unit Price');
           data.unitPrice = unitPrice;
+          if (Number(product.unitPrice) !== unitPrice) data.priceManual = true;
         }
         const costText = row.get('Cost Price', 'costPrice');
         if (costText !== undefined && costText !== '') {
@@ -303,8 +306,9 @@ export class ProductsBulkService {
         errors.push(`${row.rowNumber ? `Row ${row.rowNumber}` : 'Row'}: ${/Unique constraint/i.test(msg) ? 'SKU or URL Handle already used by another product' : msg.split('\n').pop()}`);
       }
     }
-    if (repriceIds.size) await this.margins.repriceProducts([...repriceIds]);
-    return { updated, variantsUpdated, unchanged, errors };
+    // Prices typed by hand are kept; the admin can replace them from the category page.
+    const kept = repriceIds.size ? (await this.margins.repriceProducts([...repriceIds])).kept.length : 0;
+    return { updated, variantsUpdated, unchanged, errors, marginKept: kept };
   }
 
   /** "120" -> [{1,120}]; "1:120|10:110" -> [{1,120},{10,110}]. */

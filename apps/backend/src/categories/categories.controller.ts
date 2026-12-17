@@ -55,8 +55,38 @@ export class CategoriesController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Set or clear the margin % (normal price and per role) and reprice the products under the category (Admin)' })
   @ApiParam({ name: 'id', description: 'Category UUID' })
-  async setMargins(@Param('id') id: string, @Body() body: { base?: number | null; roles?: { roleId: string; marginPercent: number | null }[] }) {
+  async setMargins(@Param('id') id: string, @Body() body: { base?: number | null; roles?: { roleId: string; marginPercent: number | null }[]; applyTo?: string[]; replace?: string[] }) {
     return this.margins.setMargins(id, body);
+  }
+
+  @Post('admin/:id/margins/preview')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Preview a margin change: subcategories with their own margin, and every price that would change (Admin)' })
+  @ApiParam({ name: 'id', description: 'Category UUID' })
+  async previewMargins(@Param('id') id: string, @Body() body: { base?: number | null; roles?: { roleId: string; marginPercent: number | null }[]; applyTo?: string[] }) {
+    return this.margins.previewMargins(id, body);
+  }
+
+  @Put('admin/products/:productId/prices')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Set a product's selling prices by hand (normal, per variant, per role) or put them back on the margin (Admin)" })
+  async setProductPrices(@Param('productId') productId: string, @Body() body: { base?: number; variants?: { id: string; price: number }[]; roles?: { roleId: string; price: number | null }[]; useMargin?: string[]; cost?: number | null; variantCosts?: { id: string; cost: number | null }[] }) {
+    return this.margins.setProductPrices(productId, body);
+  }
+
+  @Post('admin/products/reprice')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Reprice products from their margins, replacing the listed hand-typed prices (Admin)' })
+  async repriceProducts(@Body() body: { productIds: string[]; replace?: string[] }) {
+    if (!Array.isArray(body?.productIds) || !body.productIds.length || body.productIds.length > 500) throw new BadRequestException('Give 1 to 500 product ids');
+    const r = await this.margins.repriceProducts(body.productIds, Array.isArray(body.replace) ? body.replace : []);
+    return { repriced: r.repriced, skippedNoCost: r.skippedNoCost, kept: r.kept };
   }
 
   @Get(':handle')

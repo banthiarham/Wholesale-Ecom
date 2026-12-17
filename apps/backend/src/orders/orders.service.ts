@@ -32,6 +32,9 @@ const DELIVERY_STATUS_MESSAGES: Partial<Record<DeliveryStatus, { title: string; 
   RETURNED: { title: 'Order returned', message: (n) => `Your order #${n} has been marked as returned.` },
 };
 
+/** Rupees to 2 decimals. */
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -51,32 +54,33 @@ export class OrdersService {
 
   /**
    * Turns a rule-engine evaluation + pre-computed discounts into the persisted amount
-   * breakdown. `subtotal` must be the raw pre-discount item sum (matches the checkout
-   * page's own `ruleTaxTotal`/`finalTotal` math so what buyers see pre-payment is what
-   * gets charged). Rule-based product/cart/quantity discounts, extra charges, and
-   * wallet/loyalty redemption are intentionally NOT folded in here — they stay
-   * checkout-preview-only, unchanged from current behavior.
+   * breakdown. `subtotal` is the pre-discount item sum. Discounts come off before GST: every
+   * tax base is scaled down by the share of the subtotal that was discounted, so GST is charged
+   * on the discounted (taxable) value. The checkout page does the same sum for its preview.
    */
   private async computeAmountBreakdown(subtotal: number, discountAmount: number, ruleResult: RuleEvaluationResult, extraCharges = 0) {
     // Split into CGST/SGST/IGST per matched rule (see RulesEngineService.evaluateTaxRule) —
     // cgst+sgst+igst always equals the same total the old flat `taxRate`-based sum produced,
     // GST is never charged twice on top of its own components.
-    const cgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.cgstRate) / 100, 0);
-    const sgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.sgstRate) / 100, 0);
-    const igstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.igstRate) / 100, 0);
-    const taxAmount = cgstAmount + sgstAmount + igstAmount;
+    const taxableAmount = round2(Math.max(0, subtotal - discountAmount));
+    const share = subtotal > 0 ? taxableAmount / subtotal : 0;
+    const cgstAmount = round2(ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * share * tax.cgstRate) / 100, 0));
+    const sgstAmount = round2(ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * share * tax.sgstRate) / 100, 0));
+    const igstAmount = round2(ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * share * tax.igstRate) / 100, 0));
+    const taxAmount = round2(cgstAmount + sgstAmount + igstAmount);
     // Rule extra charges have no column of their own; they are billed with shipping (and listed in the order notes).
     const shippingAmount = (ruleResult.shipping?.cost ?? 0) + extraCharges;
 
-    const rawTotal = Math.max(0, subtotal - discountAmount) + taxAmount + shippingAmount;
+    const rawTotal = round2(taxableAmount + taxAmount + shippingAmount);
 
     const settings = await this.settingsService.findAll();
     const roundOffEnabled = settings.roundOffEnabled === 'true';
     const roundedTotal = roundOffEnabled ? Math.round(rawTotal) : rawTotal;
-    const roundOffAmount = roundedTotal - rawTotal;
+    const roundOffAmount = round2(roundedTotal - rawTotal);
 
     return {
       subtotal,
+      taxableAmount,
       taxAmount,
       cgstAmount,
       sgstAmount,
@@ -246,6 +250,11 @@ export class OrdersService {
       const valid = claim && claim.userId === userId && !claim.orderId && claim.productId === item.productId
         && (claim.variantId || null) === (item.variantId || null) && (claim.quantity ?? 1) === item.quantity
         && Number(item.unitPrice) === 0 && !rewardClaimIds.includes(claimId);
+      if (valid && (item.product as any)?.status !== 'PUBLISHED') {
+        // Taken off sale: the reward stays unused, so it can be added again once the product is back.
+        await this.prisma.cartItem.delete({ where: { id: item.id } }).catch(() => undefined);
+        throw new BadRequestException(`${item.product?.title || 'A free reward product'} is not available right now, so its free reward was taken out of your cart. It is still yours: add it again from Loyalty once the product is back.`);
+      }
       if (!valid) {
         await this.prisma.cartItem.delete({ where: { id: item.id } }).catch(() => undefined);
         throw new BadRequestException(claim?.orderId
@@ -324,13 +333,12 @@ export class OrdersService {
     let orderNotes = combinedNotes;
 
     // Loyalty wallet credit (earned cashback / redeemed points) the customer chose to spend: never more than
-    // they hold, and never more than the order costs. It is shown as part of the order's discount.
+    // they hold, and never more than the order costs. It is a payment (walletAmount), not a discount, so GST is unchanged.
     let loyaltyCreditUsed = 0;
     if (data.loyaltyCredit && data.loyaltyCredit > 0) {
       const acct = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
       loyaltyCreditUsed = Math.max(0, Math.min(Math.round(data.loyaltyCredit * 100) / 100, Number(acct?.walletBalance ?? 0), Number(breakdown.totalAmount)));
       if (loyaltyCreditUsed > 0) {
-        breakdown.discountAmount += loyaltyCreditUsed;
         breakdown.totalAmount = Math.round((Number(breakdown.totalAmount) - loyaltyCreditUsed) * 100) / 100;
         orderNotes = [combinedNotes, `Paid ₹${loyaltyCreditUsed.toFixed(2)} from wallet money`].filter(Boolean).join(' | ');
       }
@@ -358,6 +366,8 @@ export class OrdersService {
         shippingAmount: breakdown.shippingAmount,
         discountAmount: breakdown.discountAmount,
         roundOffAmount: breakdown.roundOffAmount,
+        taxableAmount: breakdown.taxableAmount,
+        walletAmount: loyaltyCreditUsed,
         currency: 'INR',
         shippingAddress: data.shippingAddress,
         billingAddress: data.billingAddress || data.shippingAddress,
@@ -554,6 +564,7 @@ export class OrdersService {
         shippingAmount: breakdown.shippingAmount,
         discountAmount: breakdown.discountAmount,
         roundOffAmount: breakdown.roundOffAmount,
+        taxableAmount: breakdown.taxableAmount,
         currency: 'INR',
         shippingAddress: data.shippingAddress || null,
         notes: data.notes || (errors.length > 0 ? `Bulk order. Skipped items: ${errors.join('; ')}` : 'Bulk order'),
@@ -790,13 +801,16 @@ export class OrdersService {
       }
 
       const unitPrice = Math.round(item.unitPrice * 100) / 100;
+      const discountPercent = Math.round(Math.min(100, Math.max(0, item.discountPercent ?? 0)) * 100) / 100;
       rows.push({
         id: item.id,
         productId: product.id,
         variantId,
         quantity: item.quantity,
         unitPrice,
-        totalPrice: Math.round(unitPrice * item.quantity * 100) / 100,
+        discountPercent,
+        // Line amount before GST, after the line discount (the invoice's Amount column).
+        totalPrice: Math.round(unitPrice * item.quantity * (1 - discountPercent / 100) * 100) / 100,
         metadata,
       });
     }
@@ -804,22 +818,27 @@ export class OrdersService {
   }
 
   /**
-   * Amount breakdown for an admin-edited / admin-made order. GST follows `taxRates` (percent of the
-   * subtotal, split CGST / SGST / IGST). If the admin typed a grand total, the gap to the calculated
-   * total is stored as round off so the invoice still balances.
+   * Amount breakdown for an admin-edited / admin-made order. The discount comes off first; GST follows
+   * `taxRates` (percent of the discounted, taxable value, split CGST / SGST / IGST). If the admin typed a
+   * grand total, the gap to the calculated total is stored as round off so the invoice still balances.
    */
   private async computeAdminAmounts(
-    subtotal: number,
+    lineAmounts: number[],
     discountAmount: number,
     shippingAmount: number,
     taxRates: { cgst: number; sgst: number; igst: number },
     totalOverride?: number,
   ) {
-    const cgstAmount = Math.round(subtotal * taxRates.cgst) / 100;
-    const sgstAmount = Math.round(subtotal * taxRates.sgst) / 100;
-    const igstAmount = Math.round(subtotal * taxRates.igst) / 100;
-    const taxAmount = cgstAmount + sgstAmount + igstAmount;
-    const rawTotal = Math.max(0, subtotal - discountAmount) + taxAmount + shippingAmount;
+    const subtotal = round2(lineAmounts.reduce((s, a) => s + a, 0));
+    const taxableAmount = round2(Math.max(0, subtotal - discountAmount));
+    // GST is worked out per line and rounded per line (as Tally does), on each line's share of the taxable value.
+    const share = subtotal > 0 ? taxableAmount / subtotal : 0;
+    const gst = (ratePct: number) => round2(lineAmounts.reduce((s, a) => s + round2((a * share * ratePct) / 100), 0));
+    const cgstAmount = gst(taxRates.cgst);
+    const sgstAmount = gst(taxRates.sgst);
+    const igstAmount = gst(taxRates.igst);
+    const taxAmount = round2(cgstAmount + sgstAmount + igstAmount);
+    const rawTotal = round2(taxableAmount + taxAmount + shippingAmount);
 
     let totalAmount: number;
     if (totalOverride !== undefined && totalOverride !== null) {
@@ -830,7 +849,7 @@ export class OrdersService {
     }
     totalAmount = Math.round(totalAmount * 100) / 100;
     const roundOffAmount = Math.round((totalAmount - rawTotal) * 100) / 100;
-    return { subtotal, taxAmount, cgstAmount, sgstAmount, igstAmount, shippingAmount, discountAmount, roundOffAmount, totalAmount };
+    return { subtotal, taxableAmount, taxAmount, cgstAmount, sgstAmount, igstAmount, shippingAmount, discountAmount, roundOffAmount, totalAmount };
   }
 
   /** A manual invoice number must not already be on another order. */
@@ -990,7 +1009,7 @@ export class OrdersService {
     // enforced — an admin can order below a minimum quantity, etc.
     const pricing = await this.adminPricingRules(user.id, dto.shippingAddress?.state, rows);
     const amounts = await this.computeAdminAmounts(
-      subtotal,
+      rows.map((r) => r.totalPrice),
       dto.discountAmount ?? 0,
       dto.shippingAmount ?? pricing.shipping,
       pricing.rates,
@@ -1043,11 +1062,12 @@ export class OrdersService {
     }
     const subtotal = rows.reduce((sum, r) => sum + r.totalPrice, 0);
 
-    // Keep the order's own GST rates (as % of subtotal) so the new quantities / prices are taxed the same way.
-    const oldSubtotal = Number(order.subtotal ?? 0);
-    const rate = (amount: any) => (oldSubtotal > 0 ? (Number(amount ?? 0) / oldSubtotal) * 100 : 0);
+    // Keep the order's own GST rates (as % of the value it was taxed on) so the new quantities / prices are taxed
+    // the same way. Older orders were taxed on the whole subtotal and have no taxableAmount stored.
+    const oldBase = Number((order as any).taxableAmount ?? order.subtotal ?? 0);
+    const rate = (amount: any) => (oldBase > 0 ? Math.round((Number(amount ?? 0) / oldBase) * 100 * 1000) / 1000 : 0);
     const amounts = await this.computeAdminAmounts(
-      subtotal,
+      rows.map((r) => r.totalPrice),
       dto.discountAmount ?? Number(order.discountAmount ?? 0),
       dto.shippingAmount ?? Number(order.shippingAmount ?? 0),
       { cgst: rate(order.cgstAmount), sgst: rate(order.sgstAmount), igst: rate(order.igstAmount) },

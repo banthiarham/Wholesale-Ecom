@@ -54,6 +54,15 @@ export class LedgerController {
     return this.ledgerService.setOpeningBalance(userId, admin.id, body || ({} as any));
   }
 
+  @Get('invoice-balance/:orderId')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Balances printed on an order's invoice: what the customer owed before it and owes now" })
+  @ApiParam({ name: 'orderId' })
+  async getInvoiceBalance(@Param('orderId') orderId: string, @CurrentUser() user: any) {
+    return this.ledgerService.getInvoiceBalance(orderId, user.role === UserRole.ADMIN ? undefined : user.id);
+  }
+
   @Get(':userId')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN)

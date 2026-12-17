@@ -314,6 +314,7 @@ export class LoyaltyMilestonesService {
   }
 
   /** Deleting a milestone keeps the rewards already claimed from it (their coupons stay usable). */
+  /** Deletes a milestone. Rewards already claimed from it stay with the user (coupon, wallet money, free product). */
   async deleteMilestone(id: string) {
     const m = await this.prisma.loyaltyMilestone.findUnique({ where: { id } });
     if (!m) throw new NotFoundException('Milestone not found');
@@ -450,7 +451,8 @@ export class LoyaltyMilestonesService {
 
       let vId = claim.variantId;
       if (variantId && variantId !== vId) {
-        if (claim.milestone?.variantId) throw new BadRequestException('This reward is for a set variant');
+        // Set variant on the milestone; if the milestone was deleted since, the claimed variant stays.
+        if (claim.milestone ? claim.milestone.variantId : claim.variantId) throw new BadRequestException('This reward is for a set variant');
         vId = variantId;
       }
       let variant: { id: string; options: any; inventoryQuantity: number; reservedQuantity: number } | null = null;
