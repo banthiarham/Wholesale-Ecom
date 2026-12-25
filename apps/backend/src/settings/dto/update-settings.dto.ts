@@ -186,6 +186,24 @@ export class UpdateSettingsDto {
   @Matches(/^$|^[A-Z]{5}[0-9]{4}[A-Z]$/, { message: 'PAN must look like ABCDE1234F' })
   businessPan?: string;
 
+  @ApiProperty({ required: false, description: 'Business name printed on invoices (empty: the site name)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(150)
+  invoiceBusinessName?: string;
+
+  @ApiProperty({ required: false, description: 'Phone printed on invoices (empty: the contact phone)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(60)
+  invoicePhone?: string;
+
+  @ApiProperty({ required: false, description: 'E-mail printed on invoices (empty: the contact e-mail)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(120)
+  invoiceEmail?: string;
+
   @ApiProperty({ required: false, description: 'Jurisdiction printed on invoices' })
   @IsString()
   @IsOptional()

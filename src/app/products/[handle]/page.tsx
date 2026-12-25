@@ -9,6 +9,7 @@ import { formatPrice, getCartSessionId, getContrastTextColor, isExternalImageUrl
 import { PricingBreakdown, SeasonalDiscount, PaymentOffer, TierPrice, fetchPricing, fetchSeasonalDiscounts, fetchPaymentOffers, getProductDiscount, discountBadge, getPaymentOfferBadge, findApplicableTier, getEffectiveUnitPrice, sortTierPrices } from "@/lib/pricing"
 import { useQuantityStepper } from "@/lib/pricing/useQuantityStepper"
 import { useAuth } from "@/lib/auth"
+import BackOrderBox from "@/components/backorders/BackOrderBox"
 import { useStorefrontRules } from "@/lib/rules"
 import { useGstRates, withGst, gstLabel } from "@/lib/useGstRates"
 import { useOfferChoice } from "@/lib/offerChoices"
@@ -367,6 +368,8 @@ export default function ProductDetailPage() {
   if (loading) return <div className="min-h-screen flex items-center justify-center bg-gray-50"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600" /></div>
   if (!product) return <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50"><Package size={48} className="text-gray-300 mb-4" /><h1 className="heading-lg mb-2">Product not found</h1><p className="body-sm mb-4">This product may have been removed or is unavailable.</p><Link href="/products" className="btn-primary">Browse Products</Link></div>
 
+  // The role's minimum order quantity arrives with the price; adding before that would send too few.
+  const pricingPending = !!localStorage.getItem("token") && pricingProductId !== `${product.id}:${selectedVariant?.id ?? ""}`
   const isProductHidden = hiddenProductIds.has(product.id)
   const isPriceHidden = hiddenPriceProductIds.has(product.id)
   const isNonPurchasable = nonPurchasableProducts.has(product.id)
@@ -793,7 +796,7 @@ export default function ProductDetailPage() {
                         />
                         <button onClick={increment} className="px-2.5 py-2 hover:bg-gray-50 transition-colors"><Plus size={14} /></button>
                       </div>
-                      <button onClick={handleAddToCart} disabled={adding || (!!product.hasVariants && !selectedVariant) || product.inventoryQuantity <= 0 || quantity < effectiveMinQty || quantity > effectiveMaxQty || isNonPurchasable} className="flex-1 min-w-0 whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg text-sm font-semibold hover:bg-primary-700 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed">
+                      <button onClick={handleAddToCart} disabled={adding || pricingPending || (!!product.hasVariants && !selectedVariant) || product.inventoryQuantity <= 0 || quantity < effectiveMinQty || quantity > effectiveMaxQty || isNonPurchasable} className="flex-1 min-w-0 whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg text-sm font-semibold hover:bg-primary-700 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed">
                         {added ? <><Check size={16} /> Added!</> : adding ? "Adding..." : product.hasVariants && !selectedVariant ? "Select Options" : product.hasVariants && product.inventoryQuantity <= 0 ? "Out of Stock" : isNonPurchasable ? (nonPurchasableMsg || "Not Available") : quantity < effectiveMinQty ? "Adjust Quantity" : <><ShoppingCart size={16} /> Add to Cart</>}
                       </button>
                     </div>
@@ -805,6 +808,17 @@ export default function ProductDetailPage() {
                   </>
                 )}
 
+
+                {!packageData && !isNonPurchasable && (!product.hasVariants || selectedVariant) && (isOutOfStock || isLowStock) && (
+                  <BackOrderBox
+                    product={{ id: product.id, title: product.title, handle: product.handle, thumbnail: product.thumbnail }}
+                    variantId={selectedVariant?.id || null}
+                    variantLabel={selectedVariant ? Object.values((selectedVariant as any).options || {}).join(" / ") : null}
+                    available={Math.max(0, product.inventoryQuantity)}
+                    minQty={1}
+                    signedIn={!!user}
+                  />
+                )}
 
                 {!packageData && !isNonPurchasable && (
                   <Link

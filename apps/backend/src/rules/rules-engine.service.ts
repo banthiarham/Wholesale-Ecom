@@ -55,7 +55,11 @@ export interface RuleEvaluationResult {
   cartDiscount: { discountAmount: number; discountPercent: number; ruleName: string } | null;
   paymentMethodDiscount: { discountAmount: number; ruleName: string } | null;
   availablePaymentMethods: { method: string; minQty: number | null }[];
-  bogo: { buyProductId: string; buyQuantity: number; freeProductId: string; freeQuantity: number; ruleName: string }[];
+  /**
+   * Free items earned. Buy X get Y: freeQuantity per buyQuantity units of buyProductId bought.
+   * Cart value (kind CART_VALUE): freeQuantity once, while the cart value is at least minCartValue.
+   */
+  bogo: { buyProductId: string; buyQuantity: number; freeProductId: string; freeQuantity: number; ruleName: string; kind?: 'BUY_X_GET_Y' | 'CART_VALUE'; minCartValue?: number }[];
   shipping: { shippingType: string; cost: number; ruleName: string } | null;
   minimumOrderQuantities: { productId?: string; minQty: number; ruleName: string }[];
   taxes: {
@@ -150,6 +154,16 @@ export function computeRuleAdjustments(lines: RuleAdjustmentLine[], result: Rule
     extraCharges,
     totalDiscount: round2(productSavings + qtySavings + cartDiscount + paymentDiscount),
   };
+}
+
+/**
+ * Free units an earned free-item entry gives for these cart lines: a cart-value gift gives its quantity once;
+ * buy X get Y gives its quantity for every full set of the buy product bought.
+ */
+export function freeUnitsFor(b: RuleEvaluationResult['bogo'][number], cartItems: { productId: string; quantity: number }[]): number {
+  if (b.kind === 'CART_VALUE') return Math.max(1, b.freeQuantity || 1);
+  const bought = cartItems.filter((i) => i.productId === b.buyProductId).reduce((sum, i) => sum + i.quantity, 0);
+  return Math.floor(bought / Math.max(1, b.buyQuantity)) * Math.max(1, b.freeQuantity || 1);
 }
 
 @Injectable()
@@ -433,6 +447,9 @@ export class RulesEngineService {
         case 'NON_PURCHASABLE':
           this.evaluateNonPurchasable(rule.id, rule.name, c, a, context, result);
           break;
+        case 'CART_VALUE_FREE_PRODUCT':
+          this.evaluateCartValueFreeProduct(rule.name, c, a, context, result);
+          break;
       }
     }
 
@@ -599,6 +616,21 @@ export class RulesEngineService {
       freeProductId: a.freeProductId,
       freeQuantity: Number(a.freeQuantity) || 1,
       ruleName: name,
+    });
+  }
+
+  /**
+   * Cart value free product: once the cart's value (paid lines, before discounts and GST) reaches the
+   * amount set, the chosen product is added free. Free and reward lines don't count toward the value.
+   */
+  private evaluateCartValueFreeProduct(name: string, c: Record<string, any>, a: Record<string, any>, context: RuleContext, result: RuleEvaluationResult) {
+    const min = Number(c.minCartValue) || 0;
+    if (min <= 0 || !a.freeProductId || !context.cartItems?.length) return;
+    const value = context.subtotal ?? context.cartItems.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+    if (value + 0.005 < min) return;
+    result.bogo.push({
+      buyProductId: '', buyQuantity: 1, kind: 'CART_VALUE', minCartValue: min,
+      freeProductId: a.freeProductId, freeQuantity: Math.max(1, Number(a.freeQuantity) || 1), ruleName: name,
     });
   }
 

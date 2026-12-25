@@ -25,6 +25,7 @@ interface VariantPlan {
     position: number;
   }[];
 }
+import { fuzzyScore } from './fuzzy-search';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
@@ -44,12 +45,11 @@ export class ProductsService {
       where.status = 'PUBLISHED';
     }
 
+    // Forgiving search (case and one-letter typos ignored): rank matching products, then load them below.
+    let searchRank: Map<string, number> | null = null;
     if (filters?.search) {
-      where.OR = [
-        { title: { contains: filters.search, mode: 'insensitive' } },
-        { description: { contains: filters.search, mode: 'insensitive' } },
-        { sku: { contains: filters.search, mode: 'insensitive' } },
-      ];
+      searchRank = await this.fuzzyMatchIds(filters.search, { status: where.status });
+      where.id = { in: [...searchRank.keys()] };
     }
     if (filters?.categoryId) {
       // A category shows its subcategories' products too.
@@ -123,18 +123,65 @@ export class ProductsService {
     else if (filters?.sort === 'price_desc') orderBy = { unitPrice: 'desc' };
 
     const take = filters?.limit || 100;
+    const listInclude = {
+      category: { select: { id: true, name: true, handle: true } },
+      categories: { select: { id: true, name: true, handle: true } },
+      tierPrices: { orderBy: { minQty: 'asc' as const } },
+      _count: { select: { reviews: true } },
+    };
+
+    // A search without a chosen sort lists the best matches first.
+    if (searchRank && !filters?.sort) {
+      const rows = await this.prisma.product.findMany({ where, include: listInclude });
+      return rows.sort((a, b) => (searchRank!.get(b.id) ?? 0) - (searchRank!.get(a.id) ?? 0)).slice(0, take);
+    }
 
     return this.prisma.product.findMany({
       where,
-      include: {
-        category: { select: { id: true, name: true, handle: true } },
-        categories: { select: { id: true, name: true, handle: true } },
-        tierPrices: { orderBy: { minQty: 'asc' } },
-        _count: { select: { reviews: true } },
-      },
+      include: listInclude,
       orderBy,
       take,
     });
+  }
+
+  /**
+   * Products matching the search text, with a score (higher is better). Title, SKU, company, tags and
+   * category names are matched forgivingly (see fuzzy-search.ts); the description by plain text.
+   */
+  async fuzzyMatchIds(search: string, where: any = {}): Promise<Map<string, number>> {
+    const q = String(search || '').trim();
+    const rank = new Map<string, number>();
+    if (!q) return rank;
+    const [rows, inDescription] = await Promise.all([
+      this.prisma.product.findMany({
+        where,
+        select: { id: true, title: true, sku: true, companyName: true, tags: true, category: { select: { name: true } }, categories: { select: { name: true } } },
+      }),
+      this.prisma.product.findMany({ where: { ...where, description: { contains: q, mode: 'insensitive' } }, select: { id: true } }),
+    ]);
+    for (const r of rows) {
+      const score = fuzzyScore(q, [r.title, r.sku, r.companyName, ...(r.tags || []), r.category?.name, ...r.categories.map((c) => c.name)]);
+      // The title counts double, so a product named for the search ranks above one that only shares a category.
+      if (score > 0) rank.set(r.id, score + fuzzyScore(q, [r.title]));
+    }
+    for (const r of inDescription) if (!rank.has(r.id)) rank.set(r.id, 0.5);
+    return rank;
+  }
+
+  /** Up to `limit` published products for the search box's suggestions, best match first. */
+  async suggest(search: string, limit = 8) {
+    const rank = await this.fuzzyMatchIds(search, { status: 'PUBLISHED' });
+    if (rank.size === 0) return [];
+    const ids = [...rank.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => id);
+    const rows = await this.prisma.product.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, title: true, handle: true, thumbnail: true, images: true, companyName: true, inventoryQuantity: true, category: { select: { name: true } } },
+    });
+    const order = new Map(ids.map((id, i) => [id, i]));
+    return rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map((r) => ({
+      id: r.id, title: r.title, handle: r.handle, thumbnail: r.thumbnail || r.images?.[0] || null,
+      companyName: r.companyName, category: r.category?.name || null, inStock: r.inventoryQuantity > 0,
+    }));
   }
 
   /** The category id plus every subcategory id under it. */

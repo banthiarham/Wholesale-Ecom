@@ -80,6 +80,7 @@ const navGroups: NavGroup[] = [
       { label: "Categories", href: "/admin/categories", icon: Tag },
       { label: "Inventory", href: "/admin/inventory", icon: Warehouse },
       { label: "Bulk Orders", href: "/admin/bulk-orders", icon: ClipboardList },
+      { label: "Back Orders", href: "/admin/back-orders", icon: ClipboardList },
     ],
   },
   {

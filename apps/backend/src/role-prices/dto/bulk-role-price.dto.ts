@@ -5,11 +5,14 @@ export class RolePriceEntryDto {
   @IsString()
   roleId: string;
 
+  @Type(() => Number)
+
   @IsNumber()
   @Min(0)
   price: number;
 
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   minQty?: number;

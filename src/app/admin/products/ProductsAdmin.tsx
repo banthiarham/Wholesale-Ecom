@@ -2,7 +2,7 @@
 
 import { FormField } from "@/components/admin/FormField"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import CategoryDropdown from "@/components/admin/CategoryDropdown"
@@ -80,6 +80,8 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
   const [variantState, setVariantState] = useState<VariantEditorState>(emptyVariantState)
   const [variantsLoading, setVariantsLoading] = useState(false)
   const [savingCat, setSavingCat] = useState(false)
+  // The Role Pricing tab's table puts its "save every edited row" function here, for Save Changes.
+  const roleSaveRef = useRef<(() => Promise<boolean>) | null>(null)
   const [formTab, setFormTab] = useState<"details" | "variants" | "roles" | "orders">("details")
   const inputCls = "px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
 
@@ -281,6 +283,12 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
         }))
       }
       if (editingProduct) {
+        // Role prices edited on the Role Pricing tab are saved with the product, not only by each row's save icon.
+        if (roleSaveRef.current && !(await roleSaveRef.current())) {
+          setFormTab("roles")
+          setUploading(false)
+          return
+        }
         const res = await fetch(`/api/products/${editingProduct.id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -752,6 +760,7 @@ export function AdminProductsContent({ editId }: { editId?: string } = {}) {
                   </p>
                   <RolePriceTable
                     product={{ id: editingProduct.id, title: editingProduct.title, sku: editingProduct.sku || undefined, unitPrice: Number(editingProduct.unitPrice) }}
+                    saveRef={roleSaveRef}
                   />
                 </>
               ) : (

@@ -2,7 +2,7 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PricingService } from '../pricing/pricing.service';
 import { RulesEnforcementService } from '../rules/rules-enforcement.service';
-import { RulesEngineService, CartItemContext, computeRuleAdjustments } from '../rules/rules-engine.service';
+import { RulesEngineService, CartItemContext, computeRuleAdjustments, freeUnitsFor } from '../rules/rules-engine.service';
 import { SettingsService } from '../settings/settings.service';
 import { LIVE_VARIANTS_WHERE, variantLabel } from '../products/variant-sync';
 import { isRewardLine } from '../loyalty/loyalty-milestones.service';
@@ -18,6 +18,8 @@ const CART_ITEMS_INCLUDE = {
         thumbnail: true,
         moq: true,
         inventoryQuantity: true,
+        reservedQuantity: true,
+        manageInventory: true,
         unitPrice: true,
         compareAtPrice: true,
         categoryId: true,
@@ -99,6 +101,11 @@ export class CartService {
    */
   private decorateVariantItems(cart: any) {
     for (const item of cart?.items || []) {
+      // Units free to sell right now for this line (null = stock not tracked), for "order what's here, back-order the rest".
+      const src = item.variant || item.product;
+      item.availableQuantity = !item.product || !item.product.manageInventory || !src
+        ? null
+        : Math.max(0, (src.inventoryQuantity ?? 0) - (src.reservedQuantity ?? 0));
       const v = item.variant;
       if (!v || !item.product) continue;
       const label = variantLabel(v.options, item.product.variantOptions);
@@ -190,10 +197,9 @@ export class CartService {
       // Check how many times this BOGO rule applies
       // (e.g., if buyQuantity is 3 and user has 6, they get 2 free)
       // Units of the buy product across all its cart lines (one line per variant).
-      const boughtQty = this.boughtQuantity(cartItems, bogo.buyProductId);
-      if (boughtQty === 0) continue;
-
-      const applicableFreeQty = Math.floor(boughtQty / bogo.buyQuantity) * (bogo.freeQuantity || 1);
+      // Buy X get Y counts sets of the buy product; a cart-value gift gives its quantity once.
+      const applicableFreeQty = freeUnitsFor(bogo, cartItems);
+      if (applicableFreeQty === 0) continue;
 
       // Check how many of this free product are already in the cart as BOGO items
       const existingBogoItem = currentItems.find(
@@ -255,6 +261,8 @@ export class CartService {
                 buyQuantity: bogo.buyQuantity,
                 freeProductId: bogo.freeProductId,
                 freeQuantity: bogo.freeQuantity || 1,
+                // Cart-value gift: the cart line says why it is free ("on orders over ₹X").
+                ...(bogo.kind === 'CART_VALUE' ? { offerKind: 'CART_VALUE', minCartValue: bogo.minCartValue } : {}),
               },
             },
           });
@@ -371,10 +379,9 @@ export class CartService {
     // Free units each offer currently earns, per (offer, free product).
     const allowance = new Map<string, number>();
     for (const bogo of result.bogo || []) {
-      const boughtQty = this.boughtQuantity(cartItems, bogo.buyProductId);
-      if (boughtQty === 0) continue;
+      const qty = freeUnitsFor(bogo, cartItems);
+      if (qty === 0) continue;
       const key = `${bogo.ruleName}|${bogo.freeProductId}`;
-      const qty = Math.floor(boughtQty / bogo.buyQuantity) * (bogo.freeQuantity || 1);
       allowance.set(key, Math.max(allowance.get(key) || 0, qty));
     }
 

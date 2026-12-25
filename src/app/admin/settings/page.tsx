@@ -81,6 +81,9 @@ interface SettingsState {
   businessGstin: string
   businessPan: string
   invoiceJurisdiction: string
+  invoiceBusinessName: string
+  invoicePhone: string
+  invoiceEmail: string
 }
 
 const DEFAULT_SETTINGS: SettingsState = {
@@ -113,6 +116,9 @@ const DEFAULT_SETTINGS: SettingsState = {
   businessGstin: "",
   businessPan: "",
   invoiceJurisdiction: "",
+  invoiceBusinessName: "",
+  invoicePhone: "",
+  invoiceEmail: "",
 }
 
 export default function AdminSettingsPage() {
@@ -178,6 +184,9 @@ export default function AdminSettingsPage() {
             businessGstin: s.businessGstin ?? "",
             businessPan: s.businessPan ?? "",
             invoiceJurisdiction: s.invoiceJurisdiction ?? "",
+            invoiceBusinessName: s.invoiceBusinessName ?? "",
+            invoicePhone: s.invoicePhone ?? "",
+            invoiceEmail: s.invoiceEmail ?? "",
           })
         }
       })
@@ -234,6 +243,9 @@ export default function AdminSettingsPage() {
         businessGstin: settings.businessGstin.trim(),
         businessPan: settings.businessPan.trim(),
         invoiceJurisdiction: settings.invoiceJurisdiction.trim(),
+        invoiceBusinessName: settings.invoiceBusinessName.trim(),
+        invoicePhone: settings.invoicePhone.trim(),
+        invoiceEmail: settings.invoiceEmail.trim(),
       }
       const res = await fetch("/api/settings", {
         method: "PUT",
@@ -689,6 +701,22 @@ export default function AdminSettingsPage() {
                   <Upload size={14} /> {settings.invoiceLogoUrl ? "Replace logo" : "Upload logo"}
                 </button>
               </div>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">These details are printed on every invoice. The invoice layout stays the same; only the text in it comes from here.</p>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoiceBusinessName" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Business name</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed in bold at the top of every invoice and next to the signature. Leave empty to use the site name.</p>
+              <input id="invoiceBusinessName" type="text" maxLength={150} placeholder={settings.siteName || "Site name"} value={settings.invoiceBusinessName} onChange={(e) => update("invoiceBusinessName", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoicePhone" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Phone</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed as "M :" under the business address. Leave empty to use the contact phone.</p>
+              <input id="invoicePhone" type="text" maxLength={60} placeholder={settings.contactPhone || "Contact phone"} value={settings.invoicePhone} onChange={(e) => update("invoicePhone", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoiceEmail" className="block text-sm font-medium text-gray-700 dark:text-gray-300">E-mail</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed as "E-Mail :" in the seller details. Leave empty to use the contact e-mail.</p>
+              <input id="invoiceEmail" type="text" maxLength={120} placeholder={settings.contactEmail || "Contact e-mail"} value={settings.invoiceEmail} onChange={(e) => update("invoiceEmail", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
             </div>
             <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
               <label htmlFor="businessAddress" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Business address</label>

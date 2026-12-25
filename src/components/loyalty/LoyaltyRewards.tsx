@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
-import { Gift, Ticket, Wallet, Package, Check, Copy, Repeat, ShoppingCart, Lock } from "lucide-react"
+import { Gift, Ticket, Wallet, Package, Check, Copy, Repeat, ShoppingCart, Lock, Award } from "lucide-react"
 import { getCartSessionId } from "@/lib/utils"
 
 interface Milestone {
@@ -26,7 +26,20 @@ export interface LoyaltyProgram {
   points: number; lifetimePoints: number; walletBalance: number; tier: string
   tiers: { name: string; points: number }[]; nextTier: string | null; pointsToNextTier: number; tierPercent: number
   milestones: Milestone[]; claims: Claim[]
+  tierRewards?: TierSection
 }
+interface TierReward {
+  id: string; tierName: string; title: string | null; rewardType: string; reward: string; isActive: boolean
+  reached: boolean; claimed: boolean; inLadder: boolean; claimable: { periodKey: string; label: string | null }[]
+  variantChoices: { id: string; label: string }[]
+}
+interface TierSection {
+  program: "PERMANENT" | "PERIODIC"; period: string | null
+  rewards: TierReward[]
+  current: { label: string; end: string; points: number; tier: string; nextTier: string | null; pointsToNext: number; percent: number } | null
+  periods: { key: string; label: string; points: number; tier: string | null; rewards: { id: string; reward: string; claimed: boolean }[] }[]
+}
+const EVERY: Record<string, string> = { MONTHLY: "month", QUARTERLY: "quarter", HALF_YEARLY: "half-year", YEARLY: "year" }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 const icon = (t: string) => (t === "WALLET" ? <Wallet size={18} /> : t === "COUPON" ? <Ticket size={18} /> : t === "FREE_PRODUCT" ? <Gift size={18} /> : <Package size={18} />)
@@ -69,6 +82,32 @@ export default function LoyaltyRewards({ onChange }: { onChange?: () => void }) 
       setProgram(data)
       const c = data.claims?.[0]
       if (m.rewardType === "FREE_PRODUCT") {
+        if (data.addedToCart) window.dispatchEvent(new Event("cart-updated"))
+        setMsg({ ok: data.addedToCart !== false, text: data.notice || "Reward claimed." })
+      } else {
+        setMsg({ ok: true, text: c?.coupon ? `Reward claimed! Your coupon code is ${c.coupon.code}. It works once, only on your account.` : "Reward claimed! The money is in your wallet: use all or part of it at checkout." })
+      }
+      onChange?.()
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message })
+    } finally { setBusy(null) }
+  }
+
+  const claimTier = async (r: TierReward, periodKey: string) => {
+    const key = `${r.id}|${periodKey}`
+    if (r.variantChoices.length && !variantPick[key]) { setMsg({ ok: false, text: "Choose which variant you want first." }); return }
+    setBusy(key); setMsg(null)
+    try {
+      const res = await fetch(`/api/loyalty/me/tier-rewards/${r.id}/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token()}` },
+        body: JSON.stringify({ periodKey, ...(variantPick[key] ? { variantId: variantPick[key] } : {}) }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.message || "Could not claim the reward")
+      setProgram(data)
+      const c = data.claims?.[0]
+      if (r.rewardType === "FREE_PRODUCT") {
         if (data.addedToCart) window.dispatchEvent(new Event("cart-updated"))
         setMsg({ ok: data.addedToCart !== false, text: data.notice || "Reward claimed." })
       } else {
@@ -205,6 +244,108 @@ export default function LoyaltyRewards({ onChange }: { onChange?: () => void }) 
           </div>
         </div>
       )}
+
+      {/* Tier rewards */}
+      {program.tierRewards && program.tierRewards.rewards.some((r) => r.isActive || r.claimed || r.claimable.length) && (() => {
+        const t = program.tierRewards!
+        const periodic = t.program === "PERIODIC"
+        const every = EVERY[t.period || ""] || "period"
+        const byTier = program.tiers.map((tier) => ({ tier, list: t.rewards.filter((r) => r.tierName === tier.name && (r.isActive || r.claimed || r.claimable.length)) })).filter((x) => x.list.length)
+        const ready = t.rewards.flatMap((r) => r.claimable.map((c) => ({ r, c })))
+        return (
+          <div className="card-base-static p-6">
+            <div className="flex items-center gap-2 mb-1">
+              <Award size={20} className="text-amber-500" />
+              <h2 className="text-xl font-semibold">Tier rewards</h2>
+            </div>
+            <p className="text-sm text-gray-500 mb-4">
+              {periodic
+                ? `Your points start from zero every ${every}. When a ${every} ends, you get the rewards of the highest tier you reached in it.`
+                : "Reach a tier to unlock its rewards. Each tier's rewards can be claimed once."}
+            </p>
+
+            {periodic && t.current && (
+              <div className="rounded-xl border border-gray-100 p-4 mb-4">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <p className="text-sm font-semibold text-gray-900">This {every}: {t.current.label}</p>
+                  <span className="text-xs text-gray-500">reward claimable from {new Date(t.current.end).toLocaleDateString()}</span>
+                </div>
+                <p className="text-sm text-gray-700">{t.current.points.toLocaleString()} points · tier <span className="font-semibold text-primary-600">{cap(t.current.tier)}</span></p>
+                <div className="w-full bg-gray-200 rounded-full h-2 mt-2"><div className="bg-primary-600 h-2 rounded-full" style={{ width: `${t.current.percent}%` }} /></div>
+                <p className="text-xs text-gray-500 mt-1">{t.current.nextTier ? `${t.current.pointsToNext.toLocaleString()} more points this ${every} to reach ${cap(t.current.nextTier)}.` : `Top tier reached for this ${every}.`}</p>
+              </div>
+            )}
+
+            {ready.length > 0 && (
+              <div className="space-y-2 mb-4">
+                {ready.map(({ r, c }) => {
+                  const key = `${r.id}|${c.periodKey}`
+                  return (
+                    <div key={key} className="rounded-xl border border-primary-300 bg-primary-50/40 p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div className="w-10 h-10 shrink-0 rounded-xl bg-primary-50 text-primary-600 flex items-center justify-center">{icon(r.rewardType)}</div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-gray-900">{r.reward}</p>
+                        <p className="text-xs text-gray-500">{cap(r.tierName)} reward{c.label ? ` for ${c.label}` : ""}{r.title ? ` · ${r.title}` : ""}</p>
+                      </div>
+                      {r.variantChoices.length > 0 && (
+                        <select value={variantPick[key] || ""} onChange={(e) => setVariantPick((p) => ({ ...p, [key]: e.target.value }))} className="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white">
+                          <option value="">Choose a variant…</option>
+                          {r.variantChoices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                        </select>
+                      )}
+                      <button onClick={() => claimTier(r, c.periodKey)} disabled={busy === key} className="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm font-semibold hover:bg-primary-700 disabled:opacity-50">
+                        {busy === key ? "Claiming…" : r.rewardType === "FREE_PRODUCT" ? "Claim & add to cart" : "Claim reward"}
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {byTier.map(({ tier, list }) => {
+                const reached = !periodic && program.lifetimePoints >= tier.points
+                return (
+                  <div key={tier.name} className="rounded-xl border border-gray-100 p-4">
+                    <p className="text-sm font-semibold text-gray-900 flex items-center gap-1.5">
+                      {periodic ? <Award size={14} className="text-amber-500" /> : reached ? <Check size={14} className="text-green-600" /> : <Lock size={14} className="text-gray-400" />}
+                      {cap(tier.name)} <span className="text-xs font-normal text-gray-500">· {tier.points.toLocaleString()} points{periodic ? ` in a ${every}` : ""}</span>
+                    </p>
+                    <ul className="mt-2 space-y-1.5">
+                      {list.map((r) => (
+                        <li key={r.id} className="flex items-center gap-2 text-sm text-gray-700">
+                          <span className="text-primary-600">{icon(r.rewardType)}</span>
+                          <span className="flex-1">{r.reward}</span>
+                          {!periodic && (r.claimed ? <span className="text-xs text-green-600 flex items-center gap-1"><Check size={12} /> Claimed</span> : r.claimable.length ? <span className="text-xs text-primary-600 font-medium">Ready</span> : null)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              })}
+            </div>
+
+            {periodic && t.periods.length > 0 && (
+              <div className="mt-5">
+                <h3 className="text-sm font-semibold text-gray-900 mb-2">Past {every}s</h3>
+                <ul className="divide-y divide-gray-100 text-sm">
+                  {t.periods.map((p) => (
+                    <li key={p.key} className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="font-medium text-gray-900 w-32">{p.label}</span>
+                      <span className="text-gray-500">{p.points.toLocaleString()} points · {p.tier ? cap(p.tier) : "no tier"}</span>
+                      <span className="ml-auto text-xs">
+                        {p.rewards.length === 0 ? <span className="text-gray-400">No reward</span>
+                          : p.rewards.every((r) => r.claimed) ? <span className="text-green-600 flex items-center gap-1"><Check size={12} /> Claimed</span>
+                          : <span className="text-primary-600 font-medium">Reward ready above</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {/* Claimed rewards */}
       {program.claims.length > 0 && (

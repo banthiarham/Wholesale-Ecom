@@ -109,6 +109,68 @@ export class LoyaltyController {
     return this.milestones.deleteMilestone(id);
   }
 
+  @Post('me/tier-rewards/:id/claim')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Claim a tier reward (periodKey "ALL" for a permanent programme, else the finished period)' })
+  claimTierReward(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() body: { periodKey?: string; variantId?: string } = {}) {
+    return this.milestones.claimTierReward(userId, id, body?.periodKey || 'ALL', body?.variantId || null);
+  }
+
+  @Put('admin/roles/:roleId/program')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Set a role's loyalty programme: PERMANENT, or PERIODIC with a period (admin)" })
+  setRoleProgram(@Param('roleId') roleId: string, @Body() body: { program: string; period?: string | null }) {
+    return this.milestones.setRoleProgram(roleId, body || ({} as any));
+  }
+
+  @Put('admin/users/:userId/program')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Set a user's own loyalty programme, or program null to follow their role (admin)" })
+  setUserProgram(@Param('userId') userId: string, @Body() body: { program: string | null; period?: string | null }) {
+    return this.milestones.setUserProgram(userId, body || { program: null });
+  }
+
+  @Post('admin/roles/:roleId/tier-rewards')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Add a reward for reaching a tier, for every user of a role (admin)' })
+  createRoleTierReward(@Param('roleId') roleId: string, @Body() body: MilestoneInput & { tierName?: string }) {
+    return this.milestones.createTierReward({ roleId }, body);
+  }
+
+  @Post('admin/users/:userId/tier-rewards')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Add a tier reward for one user (their own tier rewards replace their role's) (admin)" })
+  createUserTierReward(@Param('userId') userId: string, @Body() body: MilestoneInput & { tierName?: string }) {
+    return this.milestones.createTierReward({ userId }, body);
+  }
+
+  @Put('admin/tier-rewards/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Edit a tier reward (admin)' })
+  updateTierReward(@Param('id') id: string, @Body() body: MilestoneInput & { tierName?: string }) {
+    return this.milestones.updateTierReward(id, body);
+  }
+
+  @Delete('admin/tier-rewards/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Delete a tier reward; rewards already claimed stay (admin)' })
+  deleteTierReward(@Param('id') id: string) {
+    return this.milestones.deleteTierReward(id);
+  }
+
   @Get('leaderboard')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

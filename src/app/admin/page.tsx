@@ -115,32 +115,30 @@ export default function AdminDashboardPage() {
     if (!token) return
 
     Promise.all([
-      fetch("/api/users", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
-      fetch("/api/products?status=PUBLISHED,DRAFT,ARCHIVED", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
+      fetch("/api/analytics/dashboard-counts", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
       fetch("/api/orders", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
       fetch("/api/analytics/sales", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
       fetch("/api/analytics/orders-by-status", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
       fetch("/api/analytics/activity?limit=10", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
       fetch("/api/rfqs", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
-      fetch("/api/inventory", { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
       fetch("/api/pricing/payment-offers").then((r) => r.json()),
     ])
-      .then(([users, products, orders, analytics, ordersStatus, activity, rfqsData, inventoryData, paymentOffersData]) => {
-        const inventoryItems = Array.isArray(inventoryData) ? inventoryData : inventoryData.items ?? inventoryData.inventory ?? []
-        const lowStockCount = inventoryItems.filter((item: any) => ((item.inventoryQuantity ?? item.stock ?? item.quantity ?? 0) - (item.reservedQuantity ?? 0)) <= 10).length
+      .then(([counts, orders, analytics, ordersStatus, activity, rfqsData, paymentOffersData]) => {
+        // Whole-store totals are counted on the server: the lists are paged, so their length is only one page.
+        const lowStockCount = counts.lowStockCount ?? 0
 
         setStats({
-          totalUsers: users.users?.length ?? 0,
-          totalProducts: products.products?.length ?? 0,
-          totalOrders: orders.orders?.length ?? 0,
+          totalUsers: counts.totalUsers ?? 0,
+          totalProducts: counts.totalProducts ?? 0,
+          totalOrders: counts.totalOrders ?? 0,
           totalRevenue: analytics.totalRevenue ?? 0,
           recentActivity: activity.activities ?? [],
         })
         setOrdersByStatus(ordersStatus)
         setVendorData({
-          productCount: products.products?.length ?? 0,
+          productCount: counts.totalProducts ?? 0,
           lowStockCount,
-          orderCount: orders.orders?.length ?? 0,
+          orderCount: counts.totalOrders ?? 0,
           revenue: analytics.totalRevenue ?? 0,
           pendingRfqCount: Array.isArray(rfqsData) ? rfqsData.filter((r: any) => r.status === 'SUBMITTED' || r.status === 'UNDER_REVIEW').length : 0,
         })

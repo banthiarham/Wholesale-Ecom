@@ -116,7 +116,7 @@ export default function LoyaltyPage() {
       const res = await fetch("/api/loyalty/redeem", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ points, description: redeemDesc || undefined }),
+        body: JSON.stringify({ points, description: redeemDesc.trim() || "Points redeemed" }),
       })
       const data = await res.json()
       if (res.ok) {

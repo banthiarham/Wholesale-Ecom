@@ -220,12 +220,13 @@ export class OrdersController {
   @Put(':id/cancel')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Cancel an order (owner only)' })
+  @ApiOperation({ summary: 'Cancel an order (its owner, or an admin)' })
   @ApiResponse({ status: 200, description: 'Order cancelled' })
   @ApiResponse({ status: 400, description: 'Cannot cancel delivered/cancelled order' })
   @ApiParam({ name: 'id', description: 'Order UUID' })
   async cancel(@Param('id') id: string, @CurrentUser() user: any) {
-    const order = await this.ordersService.cancelOrder(id, user.id);
+    const isAdmin = (user.effectiveRole || user.roleRel?.name || user.role) === UserRole.ADMIN;
+    const order = await this.ordersService.cancelOrder(id, isAdmin ? undefined : user.id, user.id);
     return { order };
   }
 

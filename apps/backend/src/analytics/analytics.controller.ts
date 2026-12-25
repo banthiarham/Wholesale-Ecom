@@ -12,6 +12,15 @@ import { UserRole } from '@prisma/client';
 export class AnalyticsController {
   constructor(private readonly analyticsService: AnalyticsService) {}
 
+  @Get('dashboard-counts')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Whole-store counts for the admin dashboard (users, products, orders, low stock)' })
+  getDashboardCounts() {
+    return this.analyticsService.getDashboardCounts();
+  }
+
   @Get('sales')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN, UserRole.VENDOR)

@@ -177,7 +177,7 @@ export class CustomerReceiptsService {
       const receipts = o.payment?.receipts || [];
       const own = receipts.filter((r) => excludeReceiptId && r.customerReceiptId === excludeReceiptId && r.status === 'VERIFIED');
       const others = o.payment ? { ...o.payment, receipts: receipts.filter((r) => !own.includes(r)) } : null;
-      const summary = PaymentReceiptsService.summarize(Number(o.totalAmount), others as any);
+      const summary = PaymentReceiptsService.accountSummary(Number(o.totalAmount), others as any);
       const allocated = round2(own.reduce((s, r) => s + Number(r.amount), 0));
       if (summary.balance <= 0 && allocated <= 0) continue;
       result.push({
@@ -248,7 +248,7 @@ export class CustomerReceiptsService {
         throw new BadRequestException(`Order ${orderLabel(order)} has been refunded`);
       }
       // Our own old allocations were deleted above, so what remains is what other payments already cover.
-      const summary = PaymentReceiptsService.summarize(Number(order.totalAmount), order.payment ? { ...order.payment, receipts: order.payment.receipts.filter((r) => r.customerReceiptId !== receipt.id) } as any : null);
+      const summary = PaymentReceiptsService.accountSummary(Number(order.totalAmount), order.payment ? { ...order.payment, receipts: order.payment.receipts.filter((r) => r.customerReceiptId !== receipt.id) } as any : null);
       if (amount > summary.balance + 0.005) {
         throw new BadRequestException(`Order ${orderLabel(order)} only has ${money(summary.balance)} left to pay`);
       }

@@ -1,6 +1,6 @@
 "use client"
 
-import { isFreeItem, isRewardItem, freeLinesFor } from "@/lib/freeItems"
+import { isFreeItem, isRewardItem, isCartGiftItem, freeLinesFor } from "@/lib/freeItems"
 import { useEffect, useState, useMemo, useRef, Fragment } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
@@ -1121,6 +1121,12 @@ export default function CheckoutPage() {
                     </div>
                   )
                 })}
+                {cart.cart.items.filter(isCartGiftItem).map((item: any) => (
+                  <div key={item.id} className="flex items-center justify-between gap-2 text-pink-700">
+                    <span className="flex min-w-0 items-center gap-1.5"><Gift size={13} className="shrink-0" /><span className="truncate">{item.product.title} x{item.quantity} · Gift on orders over {formatPrice(Number(item.metadata?.minCartValue) || 0)}</span></span>
+                    <span className="shrink-0 text-xs font-bold uppercase tracking-wide text-green-600">Free</span>
+                  </div>
+                ))}
                 {cart.cart.items.filter(isRewardItem).map((item: any) => (
                   <div key={item.id} className="flex items-center justify-between gap-2 text-amber-800">
                     <span className="flex min-w-0 items-center gap-1.5"><Gift size={13} className="shrink-0" /><span className="truncate">{item.product.title} x{item.quantity} · Loyalty reward</span></span>

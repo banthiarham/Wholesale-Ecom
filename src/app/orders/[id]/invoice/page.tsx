@@ -16,7 +16,7 @@ interface InvoiceOrder {
   payment: { provider: string; status: string; providerRef: string | null } | null
   user: { firstName: string; lastName: string; email: string; phone: string | null; companyName?: string | null; gstin?: string | null }
 }
-interface InvoiceCfg { terms: string; deliveryTerms?: string; logoUrl?: string; pan?: string; jurisdiction?: string; bank: { bankName: string; accountName: string; accountNumber: string; ifscCode: string; branch: string } | null }
+interface InvoiceCfg { terms: string; deliveryTerms?: string; logoUrl?: string; pan?: string; jurisdiction?: string; businessName?: string; address?: string; gstin?: string; state?: string; phone?: string; email?: string; bank: { bankName: string; accountName: string; accountNumber: string; ifscCode: string; branch: string } | null }
 
 /** GST state codes, printed as "State Name : Rajasthan, Code : 08". */
 const STATE_CODES: Record<string, string> = {
@@ -59,13 +59,18 @@ export default function InvoicePage() {
   const [order, setOrder] = useState<InvoiceOrder | null>(null); const [loading, setLoading] = useState(true)
   const [invoiceCfg, setInvoiceCfg] = useState<InvoiceCfg | null>(null)
   const [balance, setBalance] = useState<{ previous: number; current: number } | null>(null)
-  const siteName = useSetting("siteName", "Wholesale Center")
+  // Seller details come from Settings → Invoice Settings (each falls back to the site-wide setting).
+  const site = {
+    name: useSetting("siteName", "Wholesale Center"), address: useSetting("businessAddress", ""), state: useSetting("businessState", ""),
+    gstin: useSetting("businessGstin", ""), email: useSetting("contactEmail", ""), phone: useSetting("contactPhone", ""),
+  }
   const logoUrl = useSetting("logoUrl", "")
-  const sellerAddress = useSetting("businessAddress", "")
-  const sellerState = useSetting("businessState", "")
-  const sellerGstin = useSetting("businessGstin", "")
-  const contactEmail = useSetting("contactEmail", "")
-  const contactPhone = useSetting("contactPhone", "")
+  const siteName = invoiceCfg?.businessName || site.name
+  const sellerAddress = invoiceCfg?.address ?? site.address
+  const sellerState = invoiceCfg?.state ?? site.state
+  const sellerGstin = invoiceCfg?.gstin ?? site.gstin
+  const contactEmail = invoiceCfg?.email ?? site.email
+  const contactPhone = invoiceCfg?.phone ?? site.phone
 
   // The A4 sheet is 210mm (794px) wide; shrink it to fit narrow (phone) screens so the whole invoice is visible.
   const [scale, setScale] = useState(1)

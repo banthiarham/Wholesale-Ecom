@@ -8,7 +8,7 @@ import { X, ShoppingCart, ShoppingBag, Minus, Plus, Trash2, Package, ArrowRight,
 import { formatPrice, getCartSessionId } from "@/lib/utils"
 import { clampQuantity, calcLineTotal } from "@/lib/pricing"
 import { useGstRates, withGst } from "@/lib/useGstRates"
-import { isFreeItem, isRewardItem, freeLinesFor, type FreeLine } from "@/lib/freeItems"
+import { isFreeItem, isRewardItem, isCartGiftItem, freeLinesFor, type FreeLine } from "@/lib/freeItems"
 import RewardLines from "@/components/cart/RewardLines"
 import FreeItemLine from "@/components/cart/FreeItemLine"
 import { useQuantityStepper } from "@/lib/pricing/useQuantityStepper"
@@ -236,7 +236,7 @@ export function CartDrawerProvider({ children }: { children: ReactNode }) {
 
   const allItems = data?.cart.items ?? []
   const items = allItems.filter((it) => !isFreeItem(it))
-  const hasRewards = allItems.some(isRewardItem)
+  const hasRewards = allItems.some((i: any) => isRewardItem(i) || isCartGiftItem(i))
   const totals = data?.totals ?? { subtotal: 0, itemCount: 0, total: 0 }
   // Drawer prices are shown GST-inclusive, matching the product listings.
   const { rateFor } = useGstRates()

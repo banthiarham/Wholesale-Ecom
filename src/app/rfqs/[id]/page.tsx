@@ -17,6 +17,7 @@ interface Quote {
 }
 
 interface RfqDetail {
+  buyerId: string
   id: string
   title: string
   description: string | null
@@ -29,11 +30,10 @@ interface RfqDetail {
 export default function RfqDetailPage() {
   const params = useParams()
   const router = useRouter()
-  const { user, role } = useAuth()
+  const { user } = useAuth()
   const [rfq, setRfq] = useState<RfqDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
-  const effectiveRole = user?.effectiveRole || role?.name || user?.role || ""
 
   useEffect(() => {
     const token = localStorage.getItem("token")
@@ -146,7 +146,7 @@ export default function RfqDetailPage() {
                       <span key={i} className="bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1">₹{Number(it.unitPrice)} × {it.quantity} = ₹{Number(it.totalPrice)}{it.leadTimeDays ? ` (${it.leadTimeDays}d)` : ""}</span>
                     ))}
                   </div>
-                  {quote.status === "PENDING" && effectiveRole === "BUYER" && (
+                  {quote.status === "PENDING" && rfq.buyerId === user?.id && (
                     <div className="flex gap-2 mt-3 pt-3 border-t border-gray-100">
                       <button onClick={() => acceptQuote(quote.id)} disabled={actionLoading} className="btn-sm bg-green-600 hover:bg-green-700 focus:ring-green-500">
                         <CheckCircle size={14} /> Accept

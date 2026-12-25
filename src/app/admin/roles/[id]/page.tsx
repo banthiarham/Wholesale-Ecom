@@ -6,6 +6,7 @@ import { useParams } from "next/navigation"
 import { ArrowLeft, Coins, Search, Trash2, Users, Award, Info } from "lucide-react"
 import { formatPrice } from "@/lib/utils"
 import { AdminStatusBadge } from "@/lib/adminStatusBadge"
+import { ProgramSettings, TierRewardsEditor, PERIOD_LABELS, type TierRewardView } from "@/components/admin/UserLoyaltyTab"
 
 type Tab = "users" | "points" | "tiers"
 interface Tier { name: string; points: number }
@@ -16,6 +17,10 @@ interface RoleLoyalty {
   defaultTiers: Tier[]
   userCount: number
   usersWithOwnTiers: number
+  program: "PERMANENT" | "PERIODIC"
+  period: string | null
+  currentPeriod: { label: string } | null
+  tierRewards: TierRewardView[]
 }
 interface RoleUser {
   id: string; name: string; email: string; phone: string | null; companyName: string | null; status: string; createdAt: string
@@ -346,6 +351,43 @@ function TiersTab({ loyalty, onSaved }: { loyalty: RoleLoyalty; onSaved: (l: Rol
           Saving updates the tier of every user following the role straight away. Users with their own levels keep them;
           on their Loyalty tab you can switch them back to the role&apos;s levels.
         </p>
+      </div>
+
+      <div className="admin-card-static p-5 space-y-4 lg:col-span-3">
+        <div>
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Loyalty programme for {loyalty.role.label} users</h2>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            {loyalty.program === "PERIODIC" && loyalty.period
+              ? <>Repeating every {PERIOD_LABELS[loyalty.period]?.every}{loyalty.currentPeriod ? <> · current period {loyalty.currentPeriod.label}</> : null}. Points count from zero each period; the tiers above are reached with the points of that period.</>
+              : <>Permanent: tiers are reached with lifetime points.</>}{" "}
+            A single user can be given a different programme on their Loyalty tab.
+          </p>
+        </div>
+        <ProgramSettings
+          program={loyalty.program}
+          period={loyalty.period}
+          onSave={async (program, period) => onSaved(await call(`/api/loyalty/admin/roles/${loyalty.role.id}/program`, "PUT", { program, period }))}
+        />
+      </div>
+
+      <div className="admin-card-static p-5 space-y-4 lg:col-span-3">
+        <div>
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Tier rewards</h2>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            {loyalty.program === "PERIODIC"
+              ? <>At the end of each {PERIOD_LABELS[loyalty.period || ""]?.every || "period"}, a {loyalty.role.label} user can claim the rewards of the <b>highest tier they reached in it</b>, and no other tier&apos;s. They claim them from Loyalty in their account.</>
+              : <>A {loyalty.role.label} user can claim each tier&apos;s rewards once, as soon as they reach that tier (reaching gold directly also unlocks silver&apos;s).</>}{" "}
+            A user given their own tier rewards gets those instead.
+          </p>
+        </div>
+        <TierRewardsEditor
+          tiers={loyalty.tiers || loyalty.defaultTiers}
+          rewards={loyalty.tierRewards}
+          createUrl={`/api/loyalty/admin/roles/${loyalty.role.id}/tier-rewards`}
+          onSaved={onSaved}
+          roleLabel={loyalty.role.label}
+          periodic={loyalty.program === "PERIODIC"}
+        />
       </div>
     </div>
   )

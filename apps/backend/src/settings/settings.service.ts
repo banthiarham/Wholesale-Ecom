@@ -86,6 +86,13 @@ export class SettingsService {
       logoUrl: all.invoiceLogoUrl || '',
       pan: all.businessPan || '',
       jurisdiction: all.invoiceJurisdiction || '',
+      // The seller block at the top of the invoice: invoice-only values, else the site-wide ones.
+      businessName: all.invoiceBusinessName || all.siteName || '',
+      address: all.businessAddress || '',
+      gstin: all.businessGstin || '',
+      state: all.businessState || '',
+      phone: all.invoicePhone || all.contactPhone || '',
+      email: all.invoiceEmail || all.contactEmail || '',
       bank,
     };
   }
@@ -128,6 +135,9 @@ export class SettingsService {
       businessGstin: '',
       businessPan: '',
       invoiceJurisdiction: '',
+      invoiceBusinessName: '',
+      invoicePhone: '',
+      invoiceEmail: '',
     };
   }
 
@@ -165,6 +175,9 @@ export class SettingsService {
       { key: 'invoiceBankGatewayId', value: '', label: 'Invoice Bank Account', type: 'text', group: 'invoice' },
       { key: 'invoiceDeliveryTerms', value: '', label: 'Invoice Terms of Delivery', type: 'text', group: 'invoice' },
       { key: 'invoiceLogoUrl', value: '', label: 'Invoice Logo', type: 'image', group: 'invoice' },
+      { key: 'invoiceBusinessName', value: '', label: 'Invoice Business Name', type: 'text', group: 'invoice' },
+      { key: 'invoicePhone', value: '', label: 'Invoice Phone', type: 'text', group: 'invoice' },
+      { key: 'invoiceEmail', value: '', label: 'Invoice E-mail', type: 'text', group: 'invoice' },
     ];
   }
 

@@ -71,3 +71,51 @@ export async function roleTiersFor(prisma: { user: { findUnique: (a: any) => Pro
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { roleRel: { select: { loyaltyTiers: true } } } });
   return u?.roleRel?.loyaltyTiers ?? null;
 }
+
+// ── Programmes: permanent (lifetime points) or periodic (points count per period) ──
+
+export const PERIOD_MONTHS = { MONTHLY: 1, QUARTERLY: 3, HALF_YEARLY: 6, YEARLY: 12 } as const;
+export type LoyaltyPeriod = keyof typeof PERIOD_MONTHS;
+export const isPeriod = (v: unknown): v is LoyaltyPeriod => typeof v === 'string' && v in PERIOD_MONTHS;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * The period holding a date. Periods follow the Indian financial year (from April): quarters are
+ * Apr–Jun, Jul–Sep, Oct–Dec, Jan–Mar; halves Apr–Sep and Oct–Mar; a year runs Apr–Mar.
+ */
+export function periodOf(date: Date, period: LoyaltyPeriod) {
+  const len = PERIOD_MONTHS[period];
+  const mi = date.getFullYear() * 12 + date.getMonth();
+  const startIdx = Math.floor((mi - 3) / len) * len + 3;
+  return periodAt(startIdx, period);
+}
+
+function periodAt(startIdx: number, period: LoyaltyPeriod) {
+  const len = PERIOD_MONTHS[period];
+  const endIdx = startIdx + len;
+  const y = (i: number) => Math.floor(i / 12);
+  const m = (i: number) => ((i % 12) + 12) % 12;
+  const start = new Date(y(startIdx), m(startIdx), 1);
+  const end = new Date(y(endIdx), m(endIdx), 1);
+  const last = endIdx - 1;
+  const label = len === 1
+    ? `${MONTHS[m(startIdx)]} ${y(startIdx)}`
+    : y(startIdx) === y(last)
+      ? `${MONTHS[m(startIdx)]}–${MONTHS[m(last)]} ${y(startIdx)}`
+      : `${MONTHS[m(startIdx)]} ${y(startIdx)} – ${MONTHS[m(last)]} ${y(last)}`;
+  return { key: `${period}:${y(startIdx)}-${String(m(startIdx) + 1).padStart(2, '0')}`, label, start, end, startIdx };
+}
+
+/** Finished periods from the one holding `from` up to (not including) the current one, newest first, at most `max`. */
+export function finishedPeriods(from: Date, period: LoyaltyPeriod, now = new Date(), max = 12) {
+  const first = periodOf(from, period).startIdx;
+  const current = periodOf(now, period).startIdx;
+  const len = PERIOD_MONTHS[period];
+  const out: ReturnType<typeof periodAt>[] = [];
+  for (let i = current - len; i >= first && out.length < max; i -= len) out.push(periodAt(i, period));
+  return out;
+}
+
+/** Transaction types that do not count as points earned in a period (spending points, reward records). */
+export const NOT_EARNED_TYPES = ['REDEEM', 'REWARD', 'CREDIT_RESTORED'];

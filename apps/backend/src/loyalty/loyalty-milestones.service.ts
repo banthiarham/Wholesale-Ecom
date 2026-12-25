@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { DEFAULT_TIERS, cleanLadder, effectiveLadderSource, hasLadder, tierFor, tierLadder, tierProgress } from './tiers';
+import { DEFAULT_TIERS, NOT_EARNED_TYPES, LoyaltyPeriod, cleanLadder, effectiveLadderSource, finishedPeriods, hasLadder, isPeriod, periodOf, tierFor, tierLadder, tierProgress } from './tiers';
 import { LIVE_VARIANTS_WHERE, variantLabel } from '../products/variant-sync';
 
 // "Product at a special discount" (DISCOUNTED_PRODUCT) is no longer offered: a coupon does that job.
@@ -75,9 +75,9 @@ export class LoyaltyMilestonesService {
     }
   }
 
-  private async validate(input: MilestoneInput) {
+  private async validate(input: MilestoneInput, forTier = false) {
     const bad = (m: string): never => { throw new BadRequestException(m); };
-    const points = Number(input.points);
+    const points = forTier ? 1 : Number(input.points);
     if (!Number.isInteger(points) || points < 1 || points > 1e9) bad('Points must be a whole number of 1 or more');
     if (!REWARD_TYPES.includes(input.rewardType as any)) bad(input.rewardType === 'DISCOUNTED_PRODUCT' ? 'Discounted-product rewards are no longer offered: give a coupon instead' : 'Choose a reward type');
     const value = input.value === null || input.value === undefined || (input.value as any) === '' ? null : Number(input.value);
@@ -165,7 +165,10 @@ export class LoyaltyMilestonesService {
     // Keep the stored tier in step (e.g. after the user moved to a role with a different ladder).
     if (progress.current !== acct.tier) await this.prisma.loyaltyAccount.update({ where: { id: acct.id }, data: { tier: progress.current } });
 
+    const tierRewards = await this.tierSection(userId, acct, ladderSource, forCustomer);
+
     return {
+      tierRewards,
       points: acct.points,
       lifetimePoints: lifetime,
       walletBalance: Number(acct.walletBalance),
@@ -245,7 +248,7 @@ export class LoyaltyMilestonesService {
 
   /** A role's points rate and default tier ladder, with how many of its users follow that ladder. */
   async getRoleLoyalty(roleId: string) {
-    const role = await this.prisma.role.findUnique({ where: { id: roleId }, select: { id: true, name: true, label: true, color: true, rupeesPerPoint: true, loyaltyTiers: true } });
+    const role = await this.prisma.role.findUnique({ where: { id: roleId }, select: { id: true, name: true, label: true, color: true, rupeesPerPoint: true, loyaltyTiers: true, loyaltyProgram: true, loyaltyPeriod: true, loyaltyPeriodStart: true } });
     if (!role) throw new NotFoundException('Role not found');
     const [userCount, ownLadder] = await Promise.all([
       this.prisma.user.count({ where: { roleId } }),
@@ -258,6 +261,15 @@ export class LoyaltyMilestonesService {
       defaultTiers: DEFAULT_TIERS,
       userCount,
       usersWithOwnTiers: ownLadder,
+      program: role.loyaltyProgram === 'PERIODIC' && isPeriod(role.loyaltyPeriod) ? 'PERIODIC' : 'PERMANENT',
+      period: isPeriod(role.loyaltyPeriod) ? role.loyaltyPeriod : null,
+      periodStart: role.loyaltyPeriodStart,
+      currentPeriod: isPeriod(role.loyaltyPeriod) && role.loyaltyProgram === 'PERIODIC' ? periodOf(new Date(), role.loyaltyPeriod) : null,
+      tierRewards: (await this.prisma.loyaltyTierReward.findMany({
+        where: { roleId },
+        orderBy: { createdAt: 'asc' },
+        include: { product: { select: { id: true, title: true, handle: true, thumbnail: true, hasVariants: true, variantOptions: true, variants: { where: { isActive: true, ...LIVE_VARIANTS_WHERE }, orderBy: { position: 'asc' }, select: { id: true, options: true } } } } },
+      })).map((r) => this.tierRewardView(r)),
     };
   }
 
@@ -322,6 +334,211 @@ export class LoyaltyMilestonesService {
     return this.getProgram(m.userId);
   }
 
+  // ── Tier rewards and programmes (permanent / periodic) ──
+
+  /** The programme that applies to a user: their own setting, else their role's (default permanent). */
+  private async programFor(userId: string, acct: { loyaltyProgram: string | null; loyaltyPeriod: string | null; loyaltyPeriodStart: Date | null; createdAt: Date }) {
+    const role = (await this.prisma.user.findUnique({ where: { id: userId }, select: { roleRel: { select: { id: true, loyaltyProgram: true, loyaltyPeriod: true, loyaltyPeriodStart: true, createdAt: true } } } }))?.roleRel ?? null;
+    const own = !!acct.loyaltyProgram;
+    const program = (own ? acct.loyaltyProgram : role?.loyaltyProgram) === 'PERIODIC' ? 'PERIODIC' : 'PERMANENT';
+    const rawPeriod = own ? acct.loyaltyPeriod : role?.loyaltyPeriod;
+    const period: LoyaltyPeriod | null = program === 'PERIODIC' && isPeriod(rawPeriod) ? rawPeriod : null;
+    const start = (own ? acct.loyaltyPeriodStart : role?.loyaltyPeriodStart) ?? (own ? acct.createdAt : role?.createdAt) ?? new Date();
+    return { program: period ? 'PERIODIC' as const : 'PERMANENT' as const, period, start, source: own ? 'user' as const : role ? 'role' as const : 'default' as const, roleId: role?.id ?? null };
+  }
+
+  /** Tier rewards for a user: their own if any were set for them, else their role's. */
+  private async tierRewardsFor(userId: string, roleId: string | null, onlyActive: boolean) {
+    const include = { product: { select: { id: true, title: true, handle: true, thumbnail: true, hasVariants: true, variantOptions: true, variants: { where: { isActive: true, ...LIVE_VARIANTS_WHERE }, orderBy: { position: 'asc' as const }, select: { id: true, options: true } } } } };
+    const where = onlyActive ? { isActive: true } : {};
+    const own = await this.prisma.loyaltyTierReward.findMany({ where: { userId, ...where }, include, orderBy: { createdAt: 'asc' } });
+    const anyOwn = own.length > 0 || (onlyActive && (await this.prisma.loyaltyTierReward.count({ where: { userId } })) > 0);
+    if (anyOwn || !roleId) return { source: anyOwn ? 'user' as const : 'none' as const, rewards: own };
+    const rewards = await this.prisma.loyaltyTierReward.findMany({ where: { roleId, ...where }, include, orderBy: { createdAt: 'asc' } });
+    return { source: 'role' as const, rewards };
+  }
+
+  /** Points earned between two dates (spending points and reward records don't count; reversals do). */
+  private async pointsBetween(accountId: string, start: Date, end: Date) {
+    const agg = await this.prisma.loyaltyTransaction.aggregate({
+      where: { accountId, createdAt: { gte: start, lt: end }, type: { notIn: NOT_EARNED_TYPES } },
+      _sum: { points: true },
+    });
+    return Math.max(0, agg._sum.points ?? 0);
+  }
+
+  private tierRewardView(r: any) {
+    const variant = r.variantId ? r.product?.variants.find((v: any) => v.id === r.variantId) : null;
+    const productTitle = r.product ? `${r.product.title}${variant ? ` (${variantLabel(variant.options as any, r.product.variantOptions as any)})` : ''}` : null;
+    return {
+      id: r.id, tierName: r.tierName, title: r.title, rewardType: r.rewardType, valueType: r.valueType,
+      value: r.value != null ? Number(r.value) : null, minOrderValue: r.minOrderValue != null ? Number(r.minOrderValue) : null,
+      productId: r.productId, variantId: r.variantId, productQty: r.productQty, validDays: r.validDays, isActive: r.isActive,
+      roleId: r.roleId, userId: r.userId, productTitle, reward: this.describe(r, productTitle),
+      variantChoices: r.rewardType === 'FREE_PRODUCT' && !r.variantId && r.product?.hasVariants
+        ? r.product.variants.map((v: any) => ({ id: v.id, label: variantLabel(v.options as any, r.product.variantOptions as any) }))
+        : [],
+    };
+  }
+
+  /**
+   * Tier rewards with what the user can claim. Permanent: each reached tier's rewards, once. Periodic: for every
+   * finished period, the rewards of the highest tier reached in it (only that tier), plus progress in the current one.
+   */
+  private async tierSection(userId: string, acct: any, ladderSource: unknown, forCustomer: boolean) {
+    const prog = await this.programFor(userId, acct);
+    const { source, rewards } = await this.tierRewardsFor(userId, prog.roleId, forCustomer);
+    const ladder = tierLadder(ladderSource);
+    const rank = new Map(ladder.map((t, i) => [t.name, i]));
+    const claims = await this.prisma.loyaltyRewardClaim.findMany({ where: { userId, tierRewardId: { not: null } }, select: { tierRewardId: true, periodKey: true } });
+    const claimed = new Set(claims.map((c) => `${c.tierRewardId}|${c.periodKey}`));
+    const views = rewards.map((r) => this.tierRewardView(r));
+    const base = { program: prog.program, period: prog.period, programSource: prog.source, rewardSource: source, rewards: views };
+
+    if (prog.program === 'PERMANENT') {
+      const reachedIdx = rank.get(tierFor(acct.lifetimePoints, ladderSource)) ?? 0;
+      return {
+        ...base, current: null, periods: [],
+        rewards: views.map((v) => {
+          const idx = rank.get(v.tierName);
+          const reached = idx !== undefined && idx <= reachedIdx;
+          const isClaimed = claimed.has(`${v.id}|ALL`);
+          return { ...v, inLadder: idx !== undefined, reached, claimed: isClaimed, claimable: v.isActive && reached && !isClaimed ? [{ periodKey: 'ALL', label: null }] : [] };
+        }),
+      };
+    }
+
+    const period = prog.period!;
+    const now = new Date();
+    const cur = periodOf(now, period);
+    const curPoints = await this.pointsBetween(acct.id, cur.start, cur.end);
+    const curProgress = tierProgress(curPoints, ladderSource);
+    const periods = [];
+    for (const p of finishedPeriods(prog.start, period, now)) {
+      const pts = await this.pointsBetween(acct.id, p.start, p.end);
+      const tier = pts > 0 ? tierFor(pts, ladderSource) : null;
+      const tierRewards = tier ? views.filter((v) => v.tierName === tier && v.isActive) : [];
+      periods.push({
+        key: p.key, label: p.label, start: p.start, end: p.end, points: pts, tier,
+        rewards: tierRewards.map((v) => ({ id: v.id, reward: v.reward, claimed: claimed.has(`${v.id}|${p.key}`), variantChoices: v.variantChoices })),
+      });
+    }
+    return {
+      ...base,
+      current: { key: cur.key, label: cur.label, start: cur.start, end: cur.end, points: curPoints, tier: curProgress.current, nextTier: curProgress.next, pointsToNext: curProgress.pointsToNext, percent: curProgress.percent },
+      periods,
+      rewards: views.map((v) => ({
+        ...v, inLadder: rank.has(v.tierName), reached: false, claimed: false,
+        claimable: periods.filter((p) => p.rewards.some((r) => r.id === v.id && !r.claimed)).map((p) => ({ periodKey: p.key, label: p.label })),
+      })),
+    };
+  }
+
+  /** Sets a user's own programme (program null = follow their role). */
+  async setUserProgram(userId: string, input: { program: string | null; period?: string | null }) {
+    const acct = await this.account(userId);
+    const data = this.programData(input, acct.loyaltyPeriod, acct.loyaltyPeriodStart);
+    await this.prisma.loyaltyAccount.update({ where: { id: acct.id }, data: input.program ? data : { loyaltyProgram: null, loyaltyPeriod: null, loyaltyPeriodStart: null } });
+    return this.getProgram(userId);
+  }
+
+  /** Validates a programme choice; a new or changed period starts counting from today. */
+  private programData(input: { program: string | null; period?: string | null }, oldPeriod: string | null, oldStart: Date | null) {
+    const program = input.program === 'PERIODIC' ? 'PERIODIC' : 'PERMANENT';
+    if (input.program && !['PERIODIC', 'PERMANENT'].includes(input.program)) throw new BadRequestException('Choose a permanent or a repeating programme');
+    if (program === 'PERMANENT') return { loyaltyProgram: program, loyaltyPeriod: null, loyaltyPeriodStart: null };
+    if (!isPeriod(input.period)) throw new BadRequestException('Choose how often the programme repeats');
+    const keepStart = oldPeriod === input.period && oldStart;
+    return { loyaltyProgram: program, loyaltyPeriod: input.period, loyaltyPeriodStart: keepStart ? oldStart : new Date() };
+  }
+
+  async setRoleProgram(roleId: string, input: { program: string; period?: string | null }) {
+    const role = await this.prisma.role.findUnique({ where: { id: roleId }, select: { id: true, loyaltyPeriod: true, loyaltyPeriodStart: true } });
+    if (!role) throw new NotFoundException('Role not found');
+    const data = this.programData(input, role.loyaltyPeriod, role.loyaltyPeriodStart);
+    await this.prisma.role.update({ where: { id: roleId }, data: { loyaltyProgram: data.loyaltyProgram, loyaltyPeriod: data.loyaltyPeriod, loyaltyPeriodStart: data.loyaltyPeriodStart } });
+    return this.getRoleLoyalty(roleId);
+  }
+
+  private async tierRewardData(input: MilestoneInput & { tierName?: string }) {
+    const tierName = String(input.tierName ?? '').trim().toLowerCase();
+    if (!tierName) throw new BadRequestException('Choose the tier');
+    const { points, repeat, ...rest } = await this.validate(input, true);
+    void points; void repeat;
+    return { ...rest, tierName };
+  }
+
+  async createTierReward(scope: { roleId?: string; userId?: string }, input: MilestoneInput & { tierName?: string }) {
+    if (scope.roleId && !(await this.prisma.role.findUnique({ where: { id: scope.roleId }, select: { id: true } }))) throw new NotFoundException('Role not found');
+    if (scope.userId) await this.account(scope.userId);
+    const data = await this.tierRewardData(input);
+    await this.prisma.loyaltyTierReward.create({ data: { ...data, roleId: scope.roleId ?? null, userId: scope.userId ?? null } });
+    return scope.roleId ? this.getRoleLoyalty(scope.roleId) : this.getProgram(scope.userId!);
+  }
+
+  async updateTierReward(id: string, input: MilestoneInput & { tierName?: string }) {
+    const r = await this.prisma.loyaltyTierReward.findUnique({ where: { id } });
+    if (!r) throw new NotFoundException('Tier reward not found');
+    await this.prisma.loyaltyTierReward.update({ where: { id }, data: await this.tierRewardData(input) });
+    return r.roleId ? this.getRoleLoyalty(r.roleId) : this.getProgram(r.userId!);
+  }
+
+  /** Deletes a tier reward; rewards already claimed from it stay with the users. */
+  async deleteTierReward(id: string) {
+    const r = await this.prisma.loyaltyTierReward.findUnique({ where: { id } });
+    if (!r) throw new NotFoundException('Tier reward not found');
+    await this.prisma.loyaltyTierReward.delete({ where: { id } });
+    return r.roleId ? this.getRoleLoyalty(r.roleId) : this.getProgram(r.userId!);
+  }
+
+  /** The user claims a tier reward: once for a permanent programme, once per finished period for a periodic one. */
+  async claimTierReward(userId: string, rewardId: string, periodKey: string, chosenVariantId?: string | null) {
+    const acct = await this.account(userId);
+    const role = (await this.prisma.user.findUnique({ where: { id: userId }, select: { roleRel: { select: { loyaltyTiers: true } } } }))?.roleRel ?? null;
+    const section = await this.tierSection(userId, acct, effectiveLadderSource(acct.tierThresholds, role?.loyaltyTiers), true);
+    const view = section.rewards.find((r) => r.id === rewardId);
+    if (!view) throw new NotFoundException('Reward not found');
+    const slot = view.claimable.find((c) => c.periodKey === (periodKey || 'ALL'));
+    if (!slot) throw new BadRequestException(view.claimed || section.periods.some((p) => p.rewards.some((x) => x.id === rewardId && x.claimed && p.key === periodKey)) ? 'You have already claimed this reward' : 'This reward is not ready to claim');
+    const r = await this.prisma.loyaltyTierReward.findUnique({ where: { id: rewardId }, include: { product: { select: { title: true, hasVariants: true, variantOptions: true, variants: { select: { id: true, options: true, isActive: true } } } } } });
+    if (!r) throw new NotFoundException('Reward not found');
+    if (r.rewardType === 'FREE_PRODUCT' && !r.productId) throw new BadRequestException('The product for this reward is no longer available. Please contact support.');
+    let freeVariantId: string | null = r.variantId;
+    if (r.rewardType === 'FREE_PRODUCT' && !r.variantId && r.product?.hasVariants) {
+      if (!(chosenVariantId && r.product.variants.some((v) => v.id === chosenVariantId && v.isActive))) throw new BadRequestException('Choose which variant you want');
+      freeVariantId = chosenVariantId!;
+    }
+    const variant = freeVariantId ? r.product?.variants.find((v) => v.id === freeVariantId) : null;
+    const productTitle = r.product ? `${r.product.title}${variant ? ` (${variantLabel(variant.options as any, r.product.variantOptions as any)})` : ''}` : null;
+    const tierLabel = r.tierName.charAt(0).toUpperCase() + r.tierName.slice(1);
+    const summary = `${this.describe(r, productTitle)} — ${tierLabel} tier${slot.label ? `, ${slot.label}` : ''}`;
+    let claimId = '';
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const { couponId, walletAmount } = await this.grantReward(tx, acct.id, userId, r, summary, 'Tier reward');
+        const claim = await tx.loyaltyRewardClaim.create({
+          data: {
+            userId, occurrence: 1, couponId, walletAmount, summary, tierRewardId: r.id, tierName: r.tierName, periodKey: slot.periodKey,
+            ...(r.rewardType === 'FREE_PRODUCT' ? { productId: r.productId, variantId: freeVariantId, quantity: r.productQty } : {}),
+          },
+        });
+        claimId = claim.id;
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') throw new BadRequestException('You have already claimed this reward');
+      throw err;
+    }
+    if (r.rewardType === 'FREE_PRODUCT') {
+      try {
+        await this.addToCart(userId, claimId);
+        return { ...(await this.getProgram(userId, true)), notice: `${productTitle} was added to your cart for free.`, addedToCart: true };
+      } catch (e: any) {
+        return { ...(await this.getProgram(userId, true)), notice: `Reward claimed, but it could not go into your cart yet: ${e.message}`, addedToCart: false };
+      }
+    }
+    return this.getProgram(userId, true);
+  }
+
   private newCode() {
     return `LOY-${randomBytes(4).toString('hex').toUpperCase()}`;
   }
@@ -358,45 +575,7 @@ export class LoyaltyMilestonesService {
     let claimId = '';
     try {
       await this.prisma.$transaction(async (tx) => {
-        let couponId: string | null = null;
-        let walletAmount: number | null = null;
-        if (m.rewardType === 'FREE_PRODUCT') {
-          // No coupon: the product goes straight into the cart for ₹0 (below).
-          await tx.loyaltyTransaction.create({
-            data: { accountId: acct.id, type: 'REWARD', points: 0, description: `Milestone reward: ${summary}` },
-          });
-        } else if (m.rewardType === 'WALLET') {
-          walletAmount = value;
-          await tx.loyaltyAccount.update({ where: { id: acct.id }, data: { walletBalance: { increment: value } } });
-          await tx.loyaltyTransaction.create({
-            data: { accountId: acct.id, type: 'REWARD', points: 0, amount: value, description: `Milestone reward: ${summary}` },
-          });
-        } else {
-          const type =
-            m.rewardType === 'COUPON' ? (m.valueType === 'PERCENTAGE' ? 'PERCENTAGE' : 'FLAT')
-            : m.rewardType === 'FREE_PRODUCT' ? 'PRODUCT_FREE'
-            : m.valueType === 'PRICE' ? 'PRODUCT_PRICE' : 'PRODUCT_PERCENT';
-          const now = new Date();
-          const coupon = await tx.coupon.create({
-            data: {
-              code: this.newCode(),
-              type,
-              value: m.rewardType === 'FREE_PRODUCT' ? 0 : value,
-              minOrderValue: m.minOrderValue,
-              maxUses: 1,
-              startDate: now,
-              endDate: new Date(now.getTime() + m.validDays * 86400000),
-              userId,
-              productId: m.productId,
-              variantId: m.variantId,
-              productQty: m.productId ? m.productQty : null,
-            },
-          });
-          couponId = coupon.id;
-          await tx.loyaltyTransaction.create({
-            data: { accountId: acct.id, type: 'REWARD', points: 0, description: `Milestone reward: ${summary} (coupon ${coupon.code})` },
-          });
-        }
+        const { couponId, walletAmount } = await this.grantReward(tx, acct.id, userId, m, summary, 'Milestone reward');
         const claim = await tx.loyaltyRewardClaim.create({
           data: {
             milestoneId: m.id, userId, occurrence, couponId, walletAmount, summary,
@@ -420,6 +599,60 @@ export class LoyaltyMilestonesService {
       }
     }
     return this.getProgram(userId, true);
+  }
+
+
+  /**
+   * Gives a reward inside a transaction: wallet money is credited, a coupon is created for this user only,
+   * a free product is just recorded (the claim row carries it into the cart). Used by milestones and tier rewards.
+   */
+  private async grantReward(
+    tx: Prisma.TransactionClient, accountId: string, userId: string,
+    r: { rewardType: string; valueType: string | null; value: any; minOrderValue: any; validDays: number; productId: string | null; variantId: string | null; productQty: number },
+    summary: string, what: string,
+  ): Promise<{ couponId: string | null; walletAmount: number | null }> {
+    const acct = { id: accountId };
+    const value = r.value != null ? Number(r.value) : 0;
+    let couponId: string | null = null;
+    let walletAmount: number | null = null;
+    if (r.rewardType === 'FREE_PRODUCT') {
+      // No coupon: the product goes straight into the cart for ₹0 (below).
+      await tx.loyaltyTransaction.create({
+        data: { accountId: acct.id, type: 'REWARD', points: 0, description: `${what}: ${summary}` },
+      });
+    } else if (r.rewardType === 'WALLET') {
+      walletAmount = value;
+      await tx.loyaltyAccount.update({ where: { id: acct.id }, data: { walletBalance: { increment: value } } });
+      await tx.loyaltyTransaction.create({
+        data: { accountId: acct.id, type: 'REWARD', points: 0, amount: value, description: `${what}: ${summary}` },
+      });
+    } else {
+      const type =
+        r.rewardType === 'COUPON' ? (r.valueType === 'PERCENTAGE' ? 'PERCENTAGE' : 'FLAT')
+        : r.rewardType === 'FREE_PRODUCT' ? 'PRODUCT_FREE'
+        : r.valueType === 'PRICE' ? 'PRODUCT_PRICE' : 'PRODUCT_PERCENT';
+      const now = new Date();
+      const coupon = await tx.coupon.create({
+        data: {
+          code: this.newCode(),
+          type,
+          value: r.rewardType === 'FREE_PRODUCT' ? 0 : value,
+          minOrderValue: r.minOrderValue,
+          maxUses: 1,
+          startDate: now,
+          endDate: new Date(now.getTime() + r.validDays * 86400000),
+          userId,
+          productId: r.productId,
+          variantId: r.variantId,
+          productQty: r.productId ? r.productQty : null,
+        },
+      });
+      couponId = coupon.id;
+      await tx.loyaltyTransaction.create({
+        data: { accountId: acct.id, type: 'REWARD', points: 0, description: `${what}: ${summary} (coupon ${coupon.code})` },
+      });
+    }
+    return { couponId, walletAmount };
   }
 
   /** Claim ids of this user's free-product rewards that sit in their cart right now. */

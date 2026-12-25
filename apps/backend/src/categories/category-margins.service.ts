@@ -23,6 +23,23 @@ export interface EffectiveMargin { marginPercent: number; categoryId: string; ca
  * the products straight away, and a product is repriced again whenever its cost price or main
  * category changes, so it keeps following the margin from then on.
  */
+interface TaxRuleLite { rate: number; productIds: string[]; categoryIds: string[]; roles: string[] }
+
+/**
+ * GST % for a product, as checkout charges it: every matching rule adds its rate. A rule with no products
+ * or categories matches everything; a rule for some roles only counts for those roles (none = all buyers).
+ */
+function gstRateFor(rules: TaxRuleLite[], productId: string, categoryId: string | null, roleName?: string) {
+  const role = (roleName || '').toLowerCase();
+  const total = rules.reduce((sum, r) => {
+    if (r.roles.length && !(role && r.roles.includes(role))) return sum;
+    const scoped = r.productIds.length > 0 || r.categoryIds.length > 0;
+    const hit = !scoped || r.productIds.includes(productId) || (!!categoryId && r.categoryIds.includes(categoryId));
+    return hit ? sum + r.rate : sum;
+  }, 0);
+  return Math.round(total * 1000) / 1000;
+}
+
 @Injectable()
 export class CategoryMarginsService {
   constructor(private prisma: PrismaService) {}
@@ -83,13 +100,13 @@ export class CategoryMarginsService {
   /** What getView and the price editor read for each product. */
   private readonly productSelect = {
     id: true, title: true, sku: true, thumbnail: true, status: true, unitPrice: true, costPrice: true, priceManual: true, hasVariants: true,
-    variantOptions: true, categoryId: true, moq: true,
-    variants: { where: LIVE_VARIANTS_WHERE, orderBy: { position: 'asc' as const }, select: { id: true, sku: true, options: true, price: true, costPrice: true, priceManual: true, isActive: true } },
+    variantOptions: true, categoryId: true, moq: true, inventoryQuantity: true, reservedQuantity: true,
+    variants: { where: LIVE_VARIANTS_WHERE, orderBy: { position: 'asc' as const }, select: { id: true, sku: true, options: true, price: true, costPrice: true, priceManual: true, isActive: true, inventoryQuantity: true, reservedQuantity: true } },
     rolePrices: { where: { isActive: true }, orderBy: { minQty: 'asc' as const }, select: { roleId: true, price: true, minQty: true, priceManual: true } },
   };
 
   /** One product row: cost, prices (normal, per variant, per role), the margin each follows and whether it was typed by hand. */
-  private buildRow(p: any, tree: Awaited<ReturnType<CategoryMarginsService['loadTree']>>, roles: { id: string }[]) {
+  private buildRow(p: any, tree: Awaited<ReturnType<CategoryMarginsService['loadTree']>>, roles: { id: string; name?: string }[], taxRules: TaxRuleLite[] = []) {
     const eff = this.effectiveFor(tree, p.categoryId);
     const cost = p.costPrice != null ? Number(p.costPrice) : null;
     const price = Number(p.unitPrice);
@@ -100,6 +117,7 @@ export class CategoryMarginsService {
         id: v.id, sku: v.sku, label: variantLabel(v.options as any, p.variantOptions as any), isActive: v.isActive,
         price: Number(v.price), costPrice: vCost, ownCost: v.costPrice != null, margin: marginOf(Number(v.price), vCost),
         priceManual: v.priceManual, marginPrice: base && vCost != null ? priceFromMargin(vCost, base.marginPercent) : null,
+        stock: v.inventoryQuantity ?? 0, reserved: v.reservedQuantity ?? 0,
       };
     });
     const useVariants = p.hasVariants && variants.length > 0;
@@ -115,6 +133,10 @@ export class CategoryMarginsService {
       id: p.id, title: p.title, sku: p.sku, thumbnail: p.thumbnail, status: p.status, hasVariants: useVariants,
       categoryId: p.categoryId, categoryName: p.categoryId ? tree.byId.get(p.categoryId)?.name ?? null : null,
       costPrice: refCost, price, margin: marginOf(price, refCost),
+      // Stock on hand and the part held by open orders (available = stock − reserved).
+      stock: p.inventoryQuantity ?? 0, reserved: p.reservedQuantity ?? 0,
+      // GST % the storefront adds to this product's price (from the active GST rules), for all buyers.
+      gstRate: gstRateFor(taxRules, p.id, p.categoryId),
       followsMargin: base,
       priceManual: !useVariants && p.priceManual,
       marginPrice: !useVariants && base && cost != null ? priceFromMargin(cost, base.marginPercent) : null,
@@ -124,10 +146,30 @@ export class CategoryMarginsService {
         const m = eff.get(r.id) ?? null;
         return {
           roleId: r.id, price: rp?.price ?? null, margin: rp ? marginOf(rp.price, refCost) : null, followsMargin: m,
+          gstRate: gstRateFor(taxRules, p.id, p.categoryId, r.name),
           priceManual: !!rp?.manual, marginPrice: m && refCost != null ? priceFromMargin(refCost, m.marginPercent) : null,
         };
       }),
     };
+  }
+
+  /** Active GST rules that apply everywhere (a delivery-state rule can't be shown on a price). */
+  private async taxRules(): Promise<TaxRuleLite[]> {
+    const now = new Date();
+    const startOfToday = new Date(now); startOfToday.setHours(0, 0, 0, 0);
+    const rules = await this.prisma.dynamicRule.findMany({
+      where: { type: 'TAX_RULE', isActive: true, AND: [{ OR: [{ startDate: null }, { startDate: { lte: now } }] }, { OR: [{ endDate: null }, { endDate: { gte: startOfToday } }] }] },
+      select: { conditions: true, actions: true },
+    });
+    return rules
+      .map((r) => ({ c: (r.conditions || {}) as Record<string, any>, a: (r.actions || {}) as Record<string, any> }))
+      .filter(({ c, a }) => !c.region && Number(a.taxRate) > 0)
+      .map(({ c, a }) => ({
+        rate: Number(a.taxRate),
+        productIds: Array.isArray(c.productIds) ? c.productIds : [],
+        categoryIds: Array.isArray(c.categoryIds) ? c.categoryIds : [],
+        roles: (Array.isArray(c.roleIds) ? c.roleIds : []).map((x: any) => String(x).toLowerCase()),
+      }));
   }
 
   private buyerRoles() {
@@ -149,7 +191,8 @@ export class CategoryMarginsService {
     const ids = this.subtreeIds(tree.children, categoryId);
 
     const products = await this.prisma.product.findMany({ where: { categoryId: { in: ids } }, orderBy: { title: 'asc' }, select: this.productSelect });
-    const productRows = products.map((p) => this.buildRow(p, tree, roles));
+    const taxRules = await this.taxRules();
+    const productRows = products.map((p) => this.buildRow(p, tree, roles, taxRules));
 
     const path = this.ancestry(tree.byId, categoryId).reverse().map((c) => ({ id: c.id, name: c.name, handle: c.handle }));
     const childIds = tree.children.get(categoryId) || [];
@@ -487,7 +530,7 @@ export class CategoryMarginsService {
 
     const tree = await this.loadTree();
     const fresh = await this.prisma.product.findUnique({ where: { id: productId }, select: this.productSelect });
-    return { ...this.buildRow(fresh, tree, await this.buyerRoles()), kept };
+    return { ...this.buildRow(fresh, tree, await this.buyerRoles(), await this.taxRules()), kept };
   }
 }
 

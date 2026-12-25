@@ -10,7 +10,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { LoyaltyEarningService } from '../loyalty/loyalty-earning.service';
 import { isRewardLine } from '../loyalty/loyalty-milestones.service';
 import { RulesEnforcementService } from '../rules/rules-enforcement.service';
-import { CartItemContext, RuleEvaluationResult, RulesEngineService, computeRuleAdjustments } from '../rules/rules-engine.service';
+import { CartItemContext, RuleEvaluationResult, RulesEngineService, computeRuleAdjustments, freeUnitsFor } from '../rules/rules-engine.service';
 import { SettingsService } from '../settings/settings.service';
 import { PaymentReceiptsService } from './payment-receipts.service';
 import { OrderStatus, PaymentStatus, DeliveryStatus, RefundStatus } from '@prisma/client';
@@ -225,9 +225,8 @@ export class OrdersService {
     // was last updated must not ship free goods.
     const freeAllowance = new Map<string, number>();
     for (const b of ruleResult.bogo || []) {
-      const bought = cartItemsContext.filter((i) => i.productId === b.buyProductId).reduce((sum, i) => sum + i.quantity, 0);
       const key = `${b.ruleName}|${b.freeProductId}`;
-      freeAllowance.set(key, Math.max(freeAllowance.get(key) || 0, Math.floor(bought / b.buyQuantity) * (b.freeQuantity || 1)));
+      freeAllowance.set(key, Math.max(freeAllowance.get(key) || 0, freeUnitsFor(b, cartItemsContext)));
     }
     for (let i = orderItemsData.length - 1; i >= 0; i--) {
       const meta = (orderItemsData[i].metadata || {}) as any;
@@ -365,6 +364,7 @@ export class OrdersService {
         igstAmount: breakdown.igstAmount,
         shippingAmount: breakdown.shippingAmount,
         discountAmount: breakdown.discountAmount,
+        couponId: appliedCoupon?.id,
         roundOffAmount: breakdown.roundOffAmount,
         taxableAmount: breakdown.taxableAmount,
         walletAmount: loyaltyCreditUsed,
@@ -962,7 +962,7 @@ export class OrdersService {
         buyProductId: b.buyProductId,
         freeProductId: b.freeProductId,
         freeTitle: freeTitles.get(b.freeProductId) || 'Free item',
-        quantity: Math.floor((totalQty.get(b.buyProductId) || 0) / Math.max(1, b.buyQuantity)) * Math.max(1, b.freeQuantity || 1),
+        quantity: b.kind === 'CART_VALUE' ? Math.max(1, b.freeQuantity || 1) : Math.floor((totalQty.get(b.buyProductId) || 0) / Math.max(1, b.buyQuantity)) * Math.max(1, b.freeQuantity || 1),
       }))
       .filter((f) => f.quantity > 0);
 
@@ -1196,6 +1196,7 @@ export class OrdersService {
     await this.notifyOrderStatus(order.userId, order.id, order.orderNumber, status);
     if (status === 'CANCELLED') {
       await this.loyaltyEarningService.restoreOrderCredit(order.userId, order.id).catch((e) => this.logger.error(`Failed to restore wallet credit for ${order.id}: ${e.message}`));
+      await this.releaseCoupon(order.id);
     }
 
     // Award loyalty points on delivery
@@ -1267,7 +1268,20 @@ export class OrdersService {
     return order;
   }
 
-  async cancelOrder(id: string, userId?: string) {
+  /** Gives a cancelled order's coupon use back. Clearing couponId first means it can only happen once. */
+  private async releaseCoupon(orderId: string) {
+    try {
+      const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { couponId: true } });
+      if (!order?.couponId) return;
+      const claimed = await this.prisma.order.updateMany({ where: { id: orderId, couponId: order.couponId }, data: { couponId: null } });
+      if (claimed.count) await this.prisma.coupon.updateMany({ where: { id: order.couponId, usedCount: { gt: 0 } }, data: { usedCount: { decrement: 1 } } });
+    } catch (e) {
+      this.logger.error(`Failed to give back the coupon for order ${orderId}: ${e.message}`);
+    }
+  }
+
+  /** `userId` limits it to that buyer's own order; `actorId` is who did it, for the stock log. */
+  async cancelOrder(id: string, userId?: string, actorId = userId) {
     const order = await this.findById(id, userId);
     if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
       throw new BadRequestException('Cannot cancel this order');
@@ -1289,9 +1303,11 @@ export class OrdersService {
     await this.notifyOrderStatus(updated.userId, updated.id, updated.orderNumber, OrderStatus.CANCELLED);
     await this.loyaltyEarningService.restoreOrderCredit(updated.userId, updated.id).catch((e) => this.logger.error(`Failed to restore wallet credit for ${updated.id}: ${e.message}`));
 
+    await this.releaseCoupon(updated.id);
+
     // Release reserved inventory (or put shipped units back)
     try {
-      await this.inventoryService.applyOrderStatusChange(updated.id, order.status, OrderStatus.CANCELLED, userId);
+      await this.inventoryService.applyOrderStatusChange(updated.id, order.status, OrderStatus.CANCELLED, actorId);
     } catch (err) {
       console.error(`Failed to release stock for order ${updated.id}:`, err.message);
     }

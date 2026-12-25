@@ -7,12 +7,13 @@ import { formatPrice } from "@/lib/utils"
 
 interface Inherited { marginPercent: number; categoryId: string; categoryName: string }
 interface RoleLite { id: string; name: string; label: string; color: string | null }
-interface VariantRow { id: string; sku: string; label: string; isActive: boolean; price: number; costPrice: number | null; ownCost: boolean; margin: number | null; priceManual: boolean; marginPrice: number | null }
-interface RoleCell { roleId: string; price: number | null; margin: number | null; followsMargin: Inherited | null; priceManual: boolean; marginPrice: number | null }
+interface VariantRow { id: string; sku: string; label: string; isActive: boolean; price: number; costPrice: number | null; ownCost: boolean; margin: number | null; priceManual: boolean; marginPrice: number | null; stock?: number; reserved?: number }
+interface RoleCell { roleId: string; price: number | null; margin: number | null; followsMargin: Inherited | null; priceManual: boolean; marginPrice: number | null; gstRate?: number }
 export interface ProductRow {
   id: string; title: string; sku: string | null; thumbnail: string | null; status: string; hasVariants: boolean
   categoryId: string | null; categoryName: string | null
   costPrice: number | null; price: number; margin: number | null; followsMargin: Inherited | null
+  stock?: number; reserved?: number; gstRate?: number
   priceManual: boolean; marginPrice: number | null
   variants: VariantRow[]
   roles: RoleCell[]
@@ -165,6 +166,11 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
     } catch (e: any) { setResult(e.message) } finally { setBusy(false) }
   }
 
+  // Prices shown and typed with GST included (saved without GST, as the store keeps them). Remembered per browser.
+  const [inclGst, setInclGst] = useState(false)
+  useEffect(() => { setInclGst(localStorage.getItem("categoryPricesInclGst") === "1") }, [])
+  const toggleGst = () => setInclGst((v) => { localStorage.setItem("categoryPricesInclGst", v ? "0" : "1"); return !v })
+
   /** Saves typed prices for one product (or puts some back on the margin) and refreshes its row. */
   const savePrices = useCallback(async (productId: string, body: any, ask = true) => {
     setCellError("")
@@ -179,6 +185,8 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
     return true
   }, [])
 
+  // Counted from the rows on screen, so typing a cost updates it at once.
+  const missingCost = products.filter((p) => p.costPrice == null).length
   const s = q.trim().toLowerCase()
   const shown = products.filter((p) => (!onlyHere || p.categoryId === categoryId) && (!s || p.title.toLowerCase().includes(s) || p.sku?.toLowerCase().includes(s)))
   const ownCount = products.reduce((n, p) => n + (p.priceManual ? 1 : 0) + p.variants.filter((v) => v.priceManual).length + p.roles.filter((r) => r.priceManual).length, 0)
@@ -232,9 +240,9 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
             return marginRow(r.id, r.label || r.name, r.color, m?.own ?? null, m?.inherited ?? null)
           })}
         </div>
-        {view.missingCost > 0 && (
+        {missingCost > 0 && (
           <p className="mt-3 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400">
-            <AlertTriangle size={13} /> {view.missingCost} product(s) have no cost price, so a margin can&apos;t price them. You can still type their prices below.
+            <AlertTriangle size={13} /> {missingCost} product(s) have no cost price, so a margin can&apos;t price them. You can still type their prices below.
           </p>
         )}
         {result && <p className="mt-3 text-sm text-gray-700 dark:text-gray-300">{result}</p>}
@@ -251,8 +259,22 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
           <div>
             <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Products <span className="font-normal text-gray-400">({shown.length})</span></h3>
             <p className="text-xs text-gray-500 dark:text-gray-400">Click a cost or price to type a new one; Enter saves and moves down. A new cost reprices the product from its margin. Typed prices are marked <span className="text-violet-600 font-medium">Own price</span>{ownCount ? ` (${ownCount} now)` : ""}.</p>
+            <p className="text-xs mt-0.5 text-gray-500 dark:text-gray-400">
+              {inclGst
+                ? <><b className="text-emerald-700 dark:text-emerald-400">Selling prices include GST.</b> A price you type is taken as the GST-inclusive amount for that product and role; the store saves it without GST. Cost price and margin stay without GST.</>
+                : <>Selling prices are without GST. Turn on <b>Incl. GST</b> to see and type GST-inclusive prices.</>}
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300 cursor-pointer select-none" title="Show and type selling prices with GST included">
+              <button
+                type="button" role="switch" aria-checked={inclGst} onClick={toggleGst}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${inclGst ? "bg-emerald-600" : "bg-gray-300 dark:bg-gray-600"}`}
+              >
+                <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${inclGst ? "translate-x-[1.1rem]" : "translate-x-1"}`} />
+              </button>
+              Incl. GST
+            </label>
             {view.children.length > 0 && (
               <label className="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400">
                 <input type="checkbox" checked={onlyHere} onChange={(e) => setOnlyHere(e.target.checked)} className="accent-primary-600" /> Only directly in this category
@@ -273,12 +295,14 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
               <thead className="bg-gray-50 dark:bg-gray-800/50 text-xs text-gray-500 dark:text-gray-400">
                 <tr>
                   <th className="px-4 py-2.5 text-left font-medium">Product</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Stock</th>
                   <th className="px-3 py-2.5 text-right font-medium">Cost price</th>
                   <th className="px-3 py-2.5 text-right font-medium">Margin</th>
-                  <th className="px-3 py-2.5 text-right font-medium whitespace-nowrap">All buyers</th>
+                  <th className="px-3 py-2.5 text-right font-medium whitespace-nowrap">All buyers{inclGst && <span className="block font-normal text-emerald-600">incl. GST</span>}</th>
                   {roles.map((r) => (
                     <th key={r.id} className="px-3 py-2.5 text-right font-medium whitespace-nowrap">
                       <span className="inline-flex items-center gap-1.5">{r.color && <span className="w-2 h-2 rounded-full" style={{ backgroundColor: r.color }} />}{r.label || r.name}</span>
+                      {inclGst && <span className="block font-normal text-emerald-600">incl. GST</span>}
                     </th>
                   ))}
                 </tr>
@@ -311,6 +335,7 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
                             </div>
                           </div>
                         </td>
+                        <td className="px-3 py-2.5 text-right"><StockCell stock={p.stock} reserved={p.reserved} /></td>
                         <td className="px-3 py-2 text-right">
                           {p.hasVariants ? (
                             <button type="button" onClick={() => setOpen((o) => new Set(o).add(p.id))} className="whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
@@ -338,12 +363,12 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
                         <td className="px-3 py-2 text-right">
                           {p.hasVariants ? (
                             <button type="button" onClick={() => setOpen((o) => new Set(o).add(p.id))} className="whitespace-nowrap text-gray-900 dark:text-gray-100">
-                              <span className="text-xs text-gray-500 mr-1">from</span>{formatPrice(p.price)}
+                              <span className="text-xs text-gray-500 mr-1">from</span>{formatPrice(inclGst ? addGst(p.price, p.gstRate) : p.price)}
                               <span className={`block text-[11px] ${marginCls(p.margin)}`}>{pct(p.margin)} · per variant</span>
                             </button>
                           ) : (
                             <PriceCell
-                              col="base" row={rowIdx} value={p.price} manual={p.priceManual} marginPrice={p.marginPrice} margin={p.margin}
+                              col="base" row={rowIdx} gst={inclGst ? p.gstRate ?? 0 : 0} value={p.price} manual={p.priceManual} marginPrice={p.marginPrice} margin={p.margin}
                               preview={previewPrice("base", p.costPrice, p.followsMargin)}
                               onSave={(v) => (v == null ? Promise.resolve(false) : savePrices(p.id, { base: v }))}
                               onUseMargin={() => savePrices(p.id, { useMargin: ["base"] })}
@@ -355,7 +380,7 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
                           return (
                             <td key={r.id} className="px-3 py-2 text-right">
                               <PriceCell
-                                col={`role:${r.id}`} row={rowIdx} value={rc?.price ?? null} manual={!!rc?.priceManual} marginPrice={rc?.marginPrice ?? null} margin={rc?.margin ?? null}
+                                col={`role:${r.id}`} row={rowIdx} gst={inclGst ? rc?.gstRate ?? 0 : 0} value={rc?.price ?? null} manual={!!rc?.priceManual} marginPrice={rc?.marginPrice ?? null} margin={rc?.margin ?? null}
                                 preview={previewPrice(r.id, p.costPrice, rc?.followsMargin ?? null)}
                                 emptyLabel="Same as all buyers" allowClear clearLabel={`Remove the ${r.label} price for ${p.title}? ${r.label} buyers will pay the all-buyers price.`}
                                 onSave={(v) => savePrices(p.id, { roles: [{ roleId: r.id, price: v }] })}
@@ -370,6 +395,7 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
                           <td className="px-4 py-2 pl-[4.25rem] text-gray-600 dark:text-gray-400">
                             {v.label} <span className="text-gray-400">· {v.sku}</span>{!v.isActive && <span className="ml-1 uppercase text-gray-400">(inactive)</span>}
                           </td>
+                          <td className="px-3 py-2 text-right"><StockCell stock={v.stock} reserved={v.reserved} /></td>
                           <td className="px-3 py-1.5 text-right">
                             <CostCell
                               row={rowIdx} col="variant-cost" value={v.ownCost ? v.costPrice : null}
@@ -381,7 +407,7 @@ export default function CategoryPricing({ view, onChanged }: { view: PricingView
                           <td />
                           <td className="px-3 py-1.5 text-right">
                             <PriceCell
-                              col={`variant`} row={rowIdx} value={v.price} manual={v.priceManual} marginPrice={v.marginPrice} margin={v.margin}
+                              col={`variant`} row={rowIdx} gst={inclGst ? p.gstRate ?? 0 : 0} value={v.price} manual={v.priceManual} marginPrice={v.marginPrice} margin={v.margin}
                               preview={previewPrice("base", v.costPrice, p.followsMargin)}
                               onSave={(val) => (val == null ? Promise.resolve(false) : savePrices(p.id, { variants: [{ id: v.id, price: val }] }))}
                               onUseMargin={() => savePrices(p.id, { useMargin: [`variant:${v.id}`] })}
@@ -558,13 +584,19 @@ function ChangesStep({ flow, setFlow }: { flow: Extract<Flow, { step: "changes" 
 
 /** One editable price. Enter or leaving the box saves; Enter then moves to the same column in the next row. */
 function PriceCell({
-  col, row, value, manual, marginPrice, margin, onSave, onUseMargin, emptyLabel, allowClear, clearLabel, preview,
+  col, row, value: rawValue, manual, marginPrice: rawMarginPrice, margin, onSave, onUseMargin, emptyLabel, allowClear, clearLabel, preview: rawPreview, gst = 0,
 }: {
   col: string; row: number; value: number | null; manual: boolean; marginPrice: number | null; margin: number | null
+  /** GST % to show and type prices with (0 = without GST). Prices are always saved without GST. */
+  gst?: number
   preview?: number
   onSave: (v: number | null) => Promise<boolean>; onUseMargin: () => Promise<boolean>
   emptyLabel?: string; allowClear?: boolean; clearLabel?: string
 }) {
+  // Everything shown is with GST when gst > 0; what is saved is converted back to the price without GST.
+  const value = rawValue != null ? addGst(rawValue, gst) : null
+  const marginPrice = rawMarginPrice != null ? addGst(rawMarginPrice, gst) : null
+  const preview = rawPreview !== undefined ? addGst(rawPreview, gst) : undefined
   const [text, setText] = useState(value != null ? String(value) : "")
   const [saving, setSaving] = useState(false)
   const ref = useRef<HTMLInputElement>(null)
@@ -579,7 +611,7 @@ function PriceCell({
       if (next !== null && (!Number.isFinite(next) || next <= 0)) { setText(value != null ? String(value) : ""); return }
       if (next === null && clearLabel && !window.confirm(clearLabel)) { setText(String(value)); return }
       setSaving(true)
-      const ok = await onSave(next === null ? null : Math.round(next * 100) / 100)
+      const ok = await onSave(next === null ? null : removeGst(next, gst))
       setSaving(false)
       if (!ok) setText(value != null ? String(value) : "")
     }
@@ -604,7 +636,8 @@ function PriceCell({
             if (e.key === "Escape") { setText(value != null ? String(value) : ""); ref.current?.blur() }
           }}
           className={`w-28 pl-5 pr-2 py-1 text-right rounded-md text-sm bg-transparent border hover:border-gray-300 focus:bg-white dark:focus:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-primary-500 ${manual ? "border-violet-300 dark:border-violet-700" : "border-transparent"} text-gray-900 dark:text-gray-100`}
-          aria-label="Selling price"
+          aria-label={gst > 0 ? `Selling price including ${gst}% GST` : "Selling price"}
+          title={gst > 0 && rawValue != null ? `${formatPrice(rawValue)} + ${gst}% GST` : undefined}
         />
         {saving && <Loader2 size={12} className="absolute -left-4 top-1/2 -translate-y-1/2 animate-spin text-gray-400" />}
       </div>
@@ -613,6 +646,7 @@ function PriceCell({
           <span className="text-gray-400">{emptyLabel}{marginPrice != null && <> · <button type="button" onClick={onUseMargin} className="text-primary-600 hover:underline">use margin {formatPrice(marginPrice)}</button></>}</span>
         ) : (
           <>
+            {gst > 0 && <span className="text-emerald-600">+{gst}% GST · </span>}
             {manual && <span className="text-violet-600 font-medium">Own price</span>}
             {manual && <span className="text-gray-300"> · </span>}
             <span className={marginCls(margin)}>{pct(margin)}</span>
@@ -673,5 +707,26 @@ function CostCell({ row, col = "cost", value, onSave, placeholder, note }: {
       </div>
       {note && <span className="text-[11px] text-gray-400 mt-0.5">{note}</span>}
     </div>
+  )
+}
+
+/** Price with GST added, to paise. */
+function addGst(price: number, rate?: number) {
+  return rate && rate > 0 ? Math.round(price * (1 + rate / 100) * 100) / 100 : price
+}
+/** A GST-inclusive amount back to the price without GST (what the store saves), to paise. */
+function removeGst(amount: number, rate?: number) {
+  return rate && rate > 0 ? Math.round((amount / (1 + rate / 100)) * 100) / 100 : Math.round(amount * 100) / 100
+}
+
+/** Units in stock; the part held by open orders is shown under it. */
+function StockCell({ stock, reserved }: { stock?: number; reserved?: number }) {
+  if (stock === undefined) return <span className="text-gray-300">—</span>
+  const available = stock - (reserved || 0)
+  return (
+    <span className="inline-flex flex-col items-end whitespace-nowrap">
+      <span className={`font-medium ${available <= 0 ? "text-red-600" : available <= 10 ? "text-amber-600" : "text-gray-900 dark:text-gray-100"}`}>{stock}</span>
+      <span className="text-[11px] text-gray-400">{available <= 0 ? "out of stock" : reserved ? `${reserved} held · ${available} free` : "in stock"}</span>
+    </span>
   )
 }

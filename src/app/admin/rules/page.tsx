@@ -37,6 +37,7 @@ const RULE_TYPES = [
   { value: "QUANTITY_BASED_DISCOUNT", label: "Quantity Based Discount" },
   { value: "EXTRA_CHARGE", label: "Extra Charge" },
   { value: "BUY_X_AND_Y_FREE", label: "Buy X and Y Free" },
+  { value: "CART_VALUE_FREE_PRODUCT", label: "Free Product over Cart Value" },
   { value: "MAXIMUM_ORDER_QUANTITY", label: "Maximum Order Quantity" },
   { value: "RESTRICT_PRODUCT_VISIBILITY", label: "Restrict Product Visibility" },
   { value: "HIDDEN_PRICE", label: "Hidden Price" },
@@ -61,6 +62,7 @@ const TYPE_COLORS: Record<string, string> = {
   QUANTITY_BASED_DISCOUNT: "bg-cyan-50 dark:bg-cyan-900/20 text-cyan-700 dark:text-cyan-400",
   EXTRA_CHARGE: "bg-yellow-50 dark:bg-yellow-900/20 text-yellow-700 dark:text-yellow-400",
   BUY_X_AND_Y_FREE: "bg-fuchsia-50 dark:bg-fuchsia-900/20 text-fuchsia-700 dark:text-fuchsia-400",
+  CART_VALUE_FREE_PRODUCT: "bg-pink-50 dark:bg-pink-900/20 text-pink-700 dark:text-pink-400",
   MAXIMUM_ORDER_QUANTITY: "bg-teal-50 dark:bg-teal-900/20 text-teal-700 dark:text-teal-400",
   RESTRICT_PRODUCT_VISIBILITY: "bg-slate-50 dark:bg-slate-900/20 text-slate-700 dark:text-slate-400",
   HIDDEN_PRICE: "bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-400",
@@ -138,6 +140,10 @@ const REQUIRED_FIELDS: Record<string, { path: "conditions" | "actions"; key: str
     { path: "conditions", key: "buyProductId", label: "Buy Product" },
     { path: "conditions", key: "buyQuantity", label: "Buy Quantity" },
     { path: "actions", key: "freeProductId", label: "Get Free Product" },
+  ],
+  CART_VALUE_FREE_PRODUCT: [
+    { path: "conditions", key: "minCartValue", label: "Cart Value" },
+    { path: "actions", key: "freeProductId", label: "Free Product" },
   ],
   SHIPPING_RULE: [{ path: "actions", key: "shippingType", label: "Shipping Type" }],
   MINIMUM_ORDER_QUANTITY: [{ path: "actions", key: "minQty", label: "Min Quantity" }],
@@ -329,6 +335,26 @@ function ConditionsActionsFields({ form, setForm, products, categories, roles }:
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Free Quantity</label>
             <input type="number" value={a.freeQuantity || ""} onChange={(e) => updateA("freeQuantity", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 1" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
           </div>
+        </>
+      )
+
+    case "CART_VALUE_FREE_PRODUCT":
+      return (
+        <>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Cart value at or above (₹)</label>
+            <input type="number" step="0.01" min="1" value={c.minCartValue ?? ""} onChange={(e) => updateC("minCartValue", e.target.value ? Number(e.target.value) : undefined)} placeholder="e.g. 5000" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Value of the items the buyer pays for, before discounts and GST. Free items don&apos;t count.</p>
+          </div>
+          {productMultiSelect("Free Product", a.freeProductId ? [a.freeProductId] : [], (ids) => updateA("freeProductId", ids[0] || ""), 1)}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Free Quantity</label>
+            <input type="number" min="1" value={a.freeQuantity || ""} onChange={(e) => updateA("freeQuantity", e.target.value ? Number(e.target.value) : undefined)} placeholder="1" className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
+          </div>
+          <p className="sm:col-span-2 text-xs text-gray-500 dark:text-gray-400">
+            Signed-in buyers whose cart reaches this value get the product added to their cart for ₹0 automatically, once per order.
+            It is taken out again if the cart drops below the value. Use &quot;Applies to&quot; to limit it to some roles.
+          </p>
         </>
       )
 

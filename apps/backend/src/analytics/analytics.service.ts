@@ -5,6 +5,18 @@ import { PrismaService } from '../prisma/prisma.service';
 export class AnalyticsService {
   constructor(private prisma: PrismaService) {}
 
+  /** Real totals for the dashboard cards: counted in the database, not from a page of a list. */
+  async getDashboardCounts() {
+    const [totalUsers, totalProducts, totalOrders, stock] = await Promise.all([
+      this.prisma.user.count(),
+      this.prisma.product.count(),
+      this.prisma.order.count(),
+      this.prisma.product.findMany({ select: { inventoryQuantity: true, reservedQuantity: true } }),
+    ]);
+    const lowStockCount = stock.filter((p) => p.inventoryQuantity - p.reservedQuantity <= 10).length;
+    return { totalUsers, totalProducts, totalOrders, lowStockCount };
+  }
+
   async getSalesOverview(startDate?: string, endDate?: string) {
     // Cancelled / refunded orders aren't revenue.
     const where = { ...this.buildDateFilter(startDate, endDate), status: { notIn: ['CANCELLED', 'REFUNDED'] as any } };

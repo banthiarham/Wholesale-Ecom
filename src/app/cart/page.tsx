@@ -2,6 +2,7 @@
 
 import { freeLinesFor, isRewardItem } from "@/lib/freeItems"
 import RewardLines from "@/components/cart/RewardLines"
+import CartBackOrderNotice from "@/components/backorders/CartBackOrderNotice"
 import { syncOfferChoices } from "@/lib/offerChoices"
 import { useEffect, useState, useCallback, useMemo } from "react"
 import Link from "next/link"
@@ -326,6 +327,7 @@ export default function CartPage() {
                   })}
 
                   {standaloneItems.map((item) => (
+                    <div key={item.id}>
                     <CartItemCard
                       key={item.id}
                       item={item}
@@ -339,6 +341,8 @@ export default function CartPage() {
                       minQtyRule={minimumOrderQuantities.find(m => m.productId === item.product.id) ?? null}
                       maxQtyRule={maximumOrderQuantities.find(m => m.productId === item.product.id) ?? null}
                     />
+                    <CartBackOrderNotice item={item} onUpdate={handleUpdate} onRemove={handleRemove} busy={updating} />
+                    </div>
                   ))}
 
                   <RewardLines items={data.cart.items} onRemove={(i) => handleRemove(i.id)} />
