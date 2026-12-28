@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma, ProductStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { CategoryMarginsService } from '../categories/category-margins.service';
 import { readUploadedWorkbook } from '../common/bulk-csv';
 import { ARCHIVED_VARIANT_PREFIX, LIVE_VARIANTS_WHERE, syncProductFromVariants } from './variant-sync';
 
@@ -17,12 +18,14 @@ interface VariantPlan {
     optionsKey: string;
     sku: string;
     price: number;
+    costPrice: number | null;
     inventoryQuantity: number;
     images: string[];
     isActive: boolean;
     position: number;
   }[];
 }
+import { fuzzyScore } from './fuzzy-search';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
@@ -31,7 +34,7 @@ import sharp from 'sharp';
 
 @Injectable()
 export class ProductsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private margins: CategoryMarginsService) {}
 
   async findAll(filters?: any) {
     const where: any = {};
@@ -42,14 +45,17 @@ export class ProductsService {
       where.status = 'PUBLISHED';
     }
 
+    // Forgiving search (case and one-letter typos ignored): rank matching products, then load them below.
+    let searchRank: Map<string, number> | null = null;
     if (filters?.search) {
-      where.OR = [
-        { title: { contains: filters.search, mode: 'insensitive' } },
-        { description: { contains: filters.search, mode: 'insensitive' } },
-        { sku: { contains: filters.search, mode: 'insensitive' } },
-      ];
+      searchRank = await this.fuzzyMatchIds(filters.search, { status: where.status });
+      where.id = { in: [...searchRank.keys()] };
     }
-    if (filters?.categoryId) where.categories = { some: { id: filters.categoryId } };
+    if (filters?.categoryId) {
+      // A category shows its subcategories' products too.
+      const ids = await this.categorySubtree(filters.categoryId);
+      (where.AND ||= []).push({ OR: [{ categories: { some: { id: { in: ids } } } }, { categoryId: { in: ids } }] });
+    }
     if (filters?.vendorId) where.vendorId = filters.vendorId;
     if (filters?.minPrice !== undefined || filters?.maxPrice !== undefined) {
       where.unitPrice = {};
@@ -117,18 +123,81 @@ export class ProductsService {
     else if (filters?.sort === 'price_desc') orderBy = { unitPrice: 'desc' };
 
     const take = filters?.limit || 100;
+    const listInclude = {
+      category: { select: { id: true, name: true, handle: true } },
+      categories: { select: { id: true, name: true, handle: true } },
+      tierPrices: { orderBy: { minQty: 'asc' as const } },
+      _count: { select: { reviews: true } },
+    };
+
+    // A search without a chosen sort lists the best matches first.
+    if (searchRank && !filters?.sort) {
+      const rows = await this.prisma.product.findMany({ where, include: listInclude });
+      return rows.sort((a, b) => (searchRank!.get(b.id) ?? 0) - (searchRank!.get(a.id) ?? 0)).slice(0, take);
+    }
 
     return this.prisma.product.findMany({
       where,
-      include: {
-        category: { select: { id: true, name: true, handle: true } },
-        categories: { select: { id: true, name: true, handle: true } },
-        tierPrices: { orderBy: { minQty: 'asc' } },
-        _count: { select: { reviews: true } },
-      },
+      include: listInclude,
       orderBy,
       take,
     });
+  }
+
+  /**
+   * Products matching the search text, with a score (higher is better). Title, SKU, company, tags and
+   * category names are matched forgivingly (see fuzzy-search.ts); the description by plain text.
+   */
+  async fuzzyMatchIds(search: string, where: any = {}): Promise<Map<string, number>> {
+    const q = String(search || '').trim();
+    const rank = new Map<string, number>();
+    if (!q) return rank;
+    const [rows, inDescription] = await Promise.all([
+      this.prisma.product.findMany({
+        where,
+        select: { id: true, title: true, sku: true, companyName: true, tags: true, category: { select: { name: true } }, categories: { select: { name: true } } },
+      }),
+      this.prisma.product.findMany({ where: { ...where, description: { contains: q, mode: 'insensitive' } }, select: { id: true } }),
+    ]);
+    for (const r of rows) {
+      const score = fuzzyScore(q, [r.title, r.sku, r.companyName, ...(r.tags || []), r.category?.name, ...r.categories.map((c) => c.name)]);
+      // The title counts double, so a product named for the search ranks above one that only shares a category.
+      if (score > 0) rank.set(r.id, score + fuzzyScore(q, [r.title]));
+    }
+    for (const r of inDescription) if (!rank.has(r.id)) rank.set(r.id, 0.5);
+    return rank;
+  }
+
+  /** Up to `limit` published products for the search box's suggestions, best match first. */
+  async suggest(search: string, limit = 8) {
+    const rank = await this.fuzzyMatchIds(search, { status: 'PUBLISHED' });
+    if (rank.size === 0) return [];
+    const ids = [...rank.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => id);
+    const rows = await this.prisma.product.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, title: true, handle: true, thumbnail: true, images: true, companyName: true, inventoryQuantity: true, category: { select: { name: true } } },
+    });
+    const order = new Map(ids.map((id, i) => [id, i]));
+    return rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)).map((r) => ({
+      id: r.id, title: r.title, handle: r.handle, thumbnail: r.thumbnail || r.images?.[0] || null,
+      companyName: r.companyName, category: r.category?.name || null, inStock: r.inventoryQuantity > 0,
+    }));
+  }
+
+  /** The category id plus every subcategory id under it. */
+  private async categorySubtree(rootId: string) {
+    const cats = await this.prisma.category.findMany({ select: { id: true, parentId: true } });
+    const kids = new Map<string, string[]>();
+    for (const c of cats) if (c.parentId) kids.set(c.parentId, [...(kids.get(c.parentId) || []), c.id]);
+    const out: string[] = [];
+    const stack = [rootId];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (out.includes(id)) continue;
+      out.push(id);
+      stack.push(...(kids.get(id) || []));
+    }
+    return out;
   }
 
   async findByHandle(handle: string) {
@@ -197,6 +266,8 @@ export class ProductsService {
     const num = (v: any) => (v === '' || v === null || v === undefined ? undefined : Number(v));
     const price = num(d.unitPrice);
     if (price !== undefined && (!Number.isFinite(price) || price < 0 || price >= 1e10)) bad('Price must be 0 or more.');
+    const cost = num(d.costPrice);
+    if (cost !== undefined && (!Number.isFinite(cost) || cost < 0 || cost >= 1e10)) bad('Cost price must be 0 or more.');
     const cmp = num(d.compareAtPrice);
     if (cmp !== undefined && (!Number.isFinite(cmp) || cmp < 0 || cmp >= 1e10)) bad('Compare-at price must be 0 or more.');
     const stock = num(d.inventoryQuantity);
@@ -212,7 +283,7 @@ export class ProductsService {
     this.assertProductInput(data, false);
     const { tierPrices, hasVariants, variantOptions, variants, ...rest } = this.withCategories(data, false);
     const plan = hasVariants ? await this.validateVariants(undefined, variantOptions, variants) : null;
-    return this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       const product = await tx.product.create({
         data: {
           ...rest,
@@ -224,6 +295,12 @@ export class ProductsService {
       if (plan) await this.applyVariants(tx, product.id, plan);
       return tx.product.findUnique({ where: { id: product.id }, include: this.writeInclude });
     });
+    // A new product follows its category's margins straight away.
+    if (created && created.categoryId) {
+      const r = await this.margins.repriceProducts([created.id]);
+      if (r.repriced) return this.prisma.product.findUnique({ where: { id: created.id }, include: this.writeInclude });
+    }
+    return created;
   }
 
   async update(id: string, data: any) {
@@ -231,7 +308,11 @@ export class ProductsService {
     const { tierPrices, hasVariants, variantOptions, variants, ...rest } = this.withCategories(data, true);
     // hasVariants left out (e.g. a status-only update) means: leave the variants as they are.
     const plan = hasVariants === true ? await this.validateVariants(id, variantOptions, variants) : null;
-    return this.prisma.$transaction(async (tx) => {
+    const before = await this.prisma.product.findUnique({
+      where: { id },
+      select: { costPrice: true, categoryId: true, unitPrice: true, hasVariants: true, variants: { select: { id: true, costPrice: true, price: true } } },
+    });
+    const updated = await this.prisma.$transaction(async (tx) => {
       if (tierPrices) await tx.tierPrice.deleteMany({ where: { productId: id } });
       const variantData =
         hasVariants === true ? { hasVariants: true, variantOptions: plan!.options }
@@ -249,6 +330,34 @@ export class ProductsService {
       else if (hasVariants === false) await this.applyVariants(tx, id, { options: [], variants: [] }, false);
       return tx.product.findUnique({ where: { id }, include: this.writeInclude });
     });
+    // A selling price the admin changed here is their own: margin changes ask before replacing it.
+    if (before && updated) {
+      const n = (v: any) => (v === null || v === undefined ? null : Number(v));
+      if (!(updated as any).hasVariants && rest.unitPrice !== undefined && n(before.unitPrice) !== n(updated.unitPrice)) {
+        await this.prisma.product.update({ where: { id }, data: { priceManual: true } });
+      }
+      const oldPrices = new Map(before.variants.map((v) => [v.id, n(v.price)]));
+      const typed = ((updated as any).variants || []).filter((v: any) => oldPrices.has(v.id) && oldPrices.get(v.id) !== n(v.price)).map((v: any) => v.id);
+      if (typed.length) await this.prisma.productVariant.updateMany({ where: { id: { in: typed } }, data: { priceManual: true } });
+    }
+    // Cost price or main category changed: the product follows its category margins again. Prices typed
+    // by hand are kept and returned as marginKept, so the form can ask whether to replace them.
+    if (before && updated && this.costOrCategoryChanged(before, updated)) {
+      const r = await this.margins.repriceProducts([id]);
+      const fresh = r.repriced ? await this.prisma.product.findUnique({ where: { id }, include: this.writeInclude }) : updated;
+      return { ...fresh, marginKept: r.kept };
+    }
+    return updated;
+  }
+
+  private costOrCategoryChanged(
+    before: { costPrice: any; categoryId: string | null; variants: { id: string; costPrice: any }[] },
+    after: { costPrice: any; categoryId: string | null; variants?: { id: string; costPrice: any }[] },
+  ) {
+    const n = (v: any) => (v === null || v === undefined ? null : Number(v));
+    if (n(before.costPrice) !== n(after.costPrice) || before.categoryId !== after.categoryId) return true;
+    const old = new Map(before.variants.map((v) => [v.id, n(v.costPrice)]));
+    return (after.variants || []).some((v) => !old.has(v.id) || old.get(v.id) !== n(v.costPrice));
   }
 
   /**
@@ -323,6 +432,9 @@ export class ProductsService {
 
       const price = Number(v.price);
       if (v.price === '' || v.price === null || v.price === undefined || !Number.isFinite(price) || price < 0) bad(`Variant "${label}" needs a valid price`);
+      // Own cost price; blank = use the product's cost price.
+      const costPrice = v.costPrice === '' || v.costPrice === null || v.costPrice === undefined ? null : Number(v.costPrice);
+      if (costPrice !== null && (!Number.isFinite(costPrice) || costPrice < 0)) bad(`Variant "${label}" has an invalid cost price`);
       const stock = Number(v.inventoryQuantity);
       if (v.inventoryQuantity === '' || !Number.isInteger(stock) || stock < 0) bad(`Variant "${label}" needs a whole-number stock of 0 or more`);
 
@@ -344,6 +456,7 @@ export class ProductsService {
         optionsKey,
         sku,
         price: Math.round(price * 100) / 100,
+        costPrice: costPrice === null ? null : Math.round(costPrice * 100) / 100,
         inventoryQuantity: stock,
         images,
         isActive: v.isActive !== false,
@@ -407,6 +520,7 @@ export class ProductsService {
         optionsKey: v.optionsKey,
         sku: v.sku,
         price: v.price,
+        costPrice: v.costPrice,
         inventoryQuantity: v.inventoryQuantity,
         images: v.images,
         image: v.images[0] ?? null,
@@ -798,6 +912,7 @@ export class ProductsService {
     if (rows.length === 0) {
       throw new BadRequestException('Excel file is empty or has no data rows');
     }
+    const repriceIds = new Set<string>();
     this.assertProductImportHeaders(rows);
 
     const results = {
@@ -926,6 +1041,10 @@ export class ProductsService {
           || (salePriceStr ? regularPriceStr : '')
           || (Number.isFinite(childRegularPrice) ? String(childRegularPrice) : '');
         const compareAtPrice = compareAtPriceStr ? this.parseNumericField(compareAtPriceStr) || null : null;
+        // Purchase cost per unit (optional); category margins price the product from it.
+        const costPriceStr = this.getField(r, 'Cost Price', 'costPrice', 'Cost of goods', 'Purchase Price', 'Cost');
+        const costParsed = costPriceStr ? this.parseNumericField(costPriceStr) : NaN;
+        const costPrice = Number.isFinite(costParsed) && costParsed >= 0 ? Math.round(costParsed * 100) / 100 : null;
         const imagesStr = this.getField(r, 'images', 'imageUrls', 'imageUrl', 'image', 'imageLink', 'imageLinks', 'productImage', 'productImages');
         const imageUrlList = imagesStr ? imagesStr.split(',').map((u: string) => u.trim()).filter(Boolean) : [];
         const backorders = this.getField(r, 'Backorders allowed?').toLowerCase();
@@ -976,6 +1095,8 @@ export class ProductsService {
           if (!existing.categoryId && categoryId) { updateData.categoryId = categoryId; updateData.categories = { connect: { id: categoryId } }; }
           if ((!existing.tags || existing.tags.length === 0) && tags.length > 0) updateData.tags = tags;
           if (!existing.compareAtPrice && compareAtPrice) updateData.compareAtPrice = compareAtPrice;
+          // A cost price in the sheet is taken as the current one.
+          if (costPrice !== null && Number(existing.costPrice ?? NaN) !== costPrice) { updateData.costPrice = costPrice; repriceIds.add(existing.id); }
 
           if (Object.keys(updateData).length > 0) {
             await this.prisma.product.update({ where: { id: existing.id }, data: updateData });
@@ -996,6 +1117,7 @@ export class ProductsService {
               sku: sku || null,
               unitPrice,
               compareAtPrice,
+              costPrice,
               moq: moq > 0 ? moq : 1,
               inventoryQuantity: inventoryQuantity || 0,
               allowBackorder,
@@ -1013,6 +1135,7 @@ export class ProductsService {
           });
           productId = newProduct.id;
           createdProductIds.add(productId);
+          if (costPrice !== null && newProduct.categoryId) repriceIds.add(productId);
           if (newProduct.sku) productsBySku.set(this.normalizeImportIdentity(newProduct.sku), newProduct);
           productsByTitle.set(this.normalizeImportIdentity(newProduct.title), newProduct);
         }
@@ -1139,6 +1262,7 @@ export class ProductsService {
       }
     }
 
+    if (repriceIds.size) await this.margins.repriceProducts([...repriceIds]);
     results.created = createdProductIds.size;
     results.updated = updatedProductIds.size;
     results.uniqueProductsAffected = new Set([...createdProductIds, ...updatedProductIds]).size;
@@ -1261,6 +1385,7 @@ export class ProductsService {
     const sheet = workbook.Sheets[workbook.SheetNames[0]];
     const rows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
 
+    const repriceIds = new Set<string>();
     if (rows.length === 0) {
       throw new BadRequestException('File is empty or has no data rows');
     }
@@ -1296,12 +1421,18 @@ export class ProductsService {
         const data: Record<string, any> = {};
         const unitPrice = row.unitPrice !== undefined && row.unitPrice !== '' ? Number(row.unitPrice) : undefined;
         const compareAtPrice = row.compareAtPrice !== undefined && row.compareAtPrice !== '' ? Number(row.compareAtPrice) : undefined;
+        const costRaw = row.costPrice ?? row['Cost Price'];
+        const costPrice = costRaw !== undefined && costRaw !== '' ? Number(costRaw) : undefined;
         const moq = row.moq !== undefined && row.moq !== '' ? Number(row.moq) : undefined;
         const inventoryQuantity = row.inventoryQuantity !== undefined && row.inventoryQuantity !== '' ? Number(row.inventoryQuantity) : undefined;
         const status = (row.status || row.Status || '').toString().trim().toUpperCase();
 
-        if (unitPrice !== undefined && !isNaN(unitPrice)) data.unitPrice = unitPrice;
+        if (unitPrice !== undefined && !isNaN(unitPrice)) {
+          data.unitPrice = unitPrice;
+          if (Number((product as any).unitPrice) !== unitPrice) data.priceManual = true;
+        }
         if (compareAtPrice !== undefined && !isNaN(compareAtPrice)) data.compareAtPrice = compareAtPrice;
+        if (costPrice !== undefined && !isNaN(costPrice) && costPrice >= 0) data.costPrice = costPrice;
         if (moq !== undefined && !isNaN(moq) && moq > 0) data.moq = moq;
         if (inventoryQuantity !== undefined && !isNaN(inventoryQuantity)) data.inventoryQuantity = inventoryQuantity;
         if (status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(status)) data.status = status;
@@ -1309,12 +1440,14 @@ export class ProductsService {
         if (Object.keys(data).length === 0) continue; // No changes for this row
 
         await this.prisma.product.update({ where: { id: product.id }, data });
+        if ('costPrice' in data) repriceIds.add(product.id);
         updated++;
       } catch (err: any) {
         errors.push(`Row ${i + 2}: ${err.message || 'Unknown error'}`);
       }
     }
 
+    if (repriceIds.size) await this.margins.repriceProducts([...repriceIds]);
     return { updated, errors };
   }
 }

@@ -338,9 +338,9 @@ export function ProductCard({
 
   return (
     <Link href={`/products/${product.handle}`} className="card-interactive group flex flex-col h-full">
-      <div className={`relative bg-white overflow-hidden ${compact ? "h-36 sm:h-32" : "aspect-square"}`}>
+      <div className={`relative bg-white overflow-hidden ${compact ? "aspect-[4/3]" : "aspect-square"}`}>
         {product.thumbnail ? (
-          <Image src={product.thumbnail} alt={product.title} fill unoptimized={isExternalImageUrl(product.thumbnail)} className="object-contain p-2 transition-opacity duration-200 group-hover:opacity-90" sizes={compact ? "(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 17vw" : "(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"} />
+          <Image src={product.thumbnail} alt={product.title} fill unoptimized={isExternalImageUrl(product.thumbnail)} className={`${compact ? "object-cover" : "object-contain p-2"} transition-opacity duration-200 group-hover:opacity-90`} sizes={compact ? "(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 17vw" : "(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"} />
         ) : (
           <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100">
             <Package size={40} className="text-gray-200" />

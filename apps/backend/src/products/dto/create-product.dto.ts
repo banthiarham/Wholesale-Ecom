@@ -26,6 +26,11 @@ export class CreateProductDto {
   @IsNumber()
   compareAtPrice?: number;
 
+  /** Purchase cost per unit; null clears it. Category margins price the product from it. */
+  @IsOptional()
+  @IsNumber()
+  costPrice?: number | null;
+
   @IsOptional()
   @IsEnum(ProductStatus)
   status?: ProductStatus;

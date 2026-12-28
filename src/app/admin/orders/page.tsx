@@ -5,7 +5,7 @@ import Link from "next/link"
 import { Search, ChevronDown, ChevronUp, Eye, Pencil, Plus } from "lucide-react"
 import { formatPrice } from "@/lib/utils"
 import { SkeletonTable } from "@/components/admin/Skeleton"
-import { AdminStatusBadge, type AdminBadgeVariant } from "@/lib/adminStatusBadge"
+import { AdminStatusBadge, orderStatusBadgeProps } from "@/lib/adminStatusBadge"
 import { ListFilterBar, emptyValues, type FilterField, type FilterValues } from "@/components/admin/ListFilters"
 import { paymentModeLabel, PAYMENT_STATUS_OPTIONS } from "@/lib/paymentMode"
 
@@ -17,7 +17,7 @@ interface Order {
   paymentStatus: string
   createdAt: string
   user: { firstName: string; lastName: string; email: string } | null
-  items: { product: { title: string }; quantity: number; unitPrice: number; metadata?: any }[]
+  items: { product: { title: string; sku?: string | null } | null; quantity: number; unitPrice: number; metadata?: any }[]
   trackingNumber?: string | null
   carrier?: string | null
   deliveryPartnerId?: string | null
@@ -80,7 +80,9 @@ export default function AdminOrdersPage() {
           o.user?.email?.toLowerCase().includes(q) ||
           o.user?.firstName?.toLowerCase().includes(q) ||
           o.user?.lastName?.toLowerCase().includes(q) ||
-          `${o.user?.firstName ?? ""} ${o.user?.lastName ?? ""}`.toLowerCase().includes(q)
+          `${o.user?.firstName ?? ""} ${o.user?.lastName ?? ""}`.toLowerCase().includes(q) ||
+          // Product name / SKU: lists every order that contains a matching product.
+          o.items?.some((i) => i.product?.title?.toLowerCase().includes(q) || i.product?.sku?.toLowerCase().includes(q))
       )
     }
     const statusSel = ofilters.status as string[]
@@ -115,17 +117,6 @@ export default function AdminOrdersPage() {
     return sortDesc ? <ChevronDown size={14} className="text-primary-600 dark:text-primary-400" /> : <ChevronUp size={14} className="text-primary-600 dark:text-primary-400" />
   }
 
-  function orderStatusBadgeProps(status: string): { variant?: AdminBadgeVariant; colorClassName?: string } {
-    switch (status) {
-      case "PENDING": return { variant: "warning" }
-      case "PROCESSING": return { variant: "primary" }
-      case "SHIPPED": return { colorClassName: "bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400" }
-      case "DELIVERED": return { variant: "success" }
-      case "CANCELLED": return { variant: "neutral" }
-      default: return { variant: "neutral" }
-    }
-  }
-
   const statusBadge = (status: string) => <AdminStatusBadge status={status} {...orderStatusBadgeProps(status)} />
 
   return (
@@ -135,7 +126,7 @@ export default function AdminOrdersPage() {
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-gray-500" size={16} />
         <input
           type="text"
-          placeholder="Search orders..."
+          placeholder="Search by order #, customer or product..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="pl-9 pr-4 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm w-full"

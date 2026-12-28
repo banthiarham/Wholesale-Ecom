@@ -110,10 +110,6 @@ export default function RegisterPage() {
       setError("Passwords do not match")
       return
     }
-    if (!form.roleId) {
-      setError("Please select a role")
-      return
-    }
     if (signupType === "b2b") {
       const dealerError = validateDealerFields()
       if (dealerError) {
@@ -135,7 +131,8 @@ export default function RegisterPage() {
           phone: form.phone || undefined,
           password: form.password,
           ...(selectedRole && LEGACY_ROLE_ENUM.includes(selectedRole.name) && { role: selectedRole.name }),
-          roleId: form.roleId,
+          // No matching role in this shop: the API creates a plain buyer account.
+          ...(form.roleId && { roleId: form.roleId }),
           accountCategory: signupType === "b2b" ? "DEALER" : "CUSTOMER",
           ...(signupType === "b2b" && {
             companyName: form.companyName.trim() || undefined,
@@ -398,7 +395,7 @@ export default function RegisterPage() {
             </div>
           </div>
 
-          <button type="submit" disabled={loading || !form.roleId} className="btn-primary w-full mt-6 justify-center">
+          <button type="submit" disabled={loading} className="btn-primary w-full mt-6 justify-center">
             {loading ? "Creating account..." : "Create Account"}
           </button>
 

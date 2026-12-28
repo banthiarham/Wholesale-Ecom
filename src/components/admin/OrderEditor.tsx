@@ -36,6 +36,8 @@ interface Line {
   quantity: string
   /** Price per unit excluding GST — what is saved on the order. */
   unitPrice: string
+  /** Line discount in % of the price before GST (the invoice's Disc. % column). */
+  discount?: string
   /** The GST-inclusive price the admin typed while "Prices include GST" was on; unitPrice is derived from it. */
   inclPrice?: string
   /** The admin typed this price, so role pricing must not overwrite it. */
@@ -147,11 +149,16 @@ export default function OrderEditor({ order }: { order?: any }) {
       hasVariants: !!i.variantId,
       quantity: String(i.quantity),
       unitPrice: String(Number(i.unitPrice)),
+      discount: Number(i.discountPercent ?? 0) ? String(Number(i.discountPercent)) : "",
     })),
   )
   const [productQuery, setProductQuery] = useState("")
   const [productHits, setProductHits] = useState<ProductHit[]>([])
   const [productOpen, setProductOpen] = useState(false)
+  // Keyboard flow: arrow keys pick a search hit, Enter adds it, then focus moves qty -> price -> back to search.
+  const [productActive, setProductActive] = useState(0)
+  const [focusTarget, setFocusTarget] = useState<{ key: string; field: "qty" | "price" | "disc" | "variant" } | null>(null)
+  const productInput = useRef<HTMLInputElement>(null)
 
   // ── Amounts ──
   const [discount, setDiscount] = useState(isEdit ? String(Number(order.discountAmount ?? 0)) : "0")
@@ -166,8 +173,9 @@ export default function OrderEditor({ order }: { order?: any }) {
   /** Price inputs take GST-inclusive prices; GST is then taken out of the price instead of added on top. */
   const [inclGst, setInclGst] = useState(false)
   const [rates, setRates] = useState<{ cgst: number; sgst: number; igst: number }>(() => {
-    const old = Number(order?.subtotal ?? 0)
-    const r = (a: any) => (old > 0 ? (Number(a ?? 0) / old) * 100 : 0)
+    // Rates as % of the value the order was taxed on (older orders: the whole subtotal).
+    const old = Number(order?.taxableAmount ?? order?.subtotal ?? 0)
+    const r = (a: any) => (old > 0 ? Math.round((Number(a ?? 0) / old) * 100 * 1000) / 1000 : 0)
     return { cgst: r(order?.cgstAmount), sgst: r(order?.sgstAmount), igst: r(order?.igstAmount) }
   })
 
@@ -243,6 +251,7 @@ export default function OrderEditor({ order }: { order?: any }) {
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productQuery, productOpen])
+  useEffect(() => setProductActive(0), [productHits])
 
   // Prices follow the selected customer: their role price (or contract / tier / base price) for each line's quantity.
   // Lines of an existing order keep their saved price, and a price the admin typed is never overwritten.
@@ -324,22 +333,32 @@ export default function OrderEditor({ order }: { order?: any }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pricingKey])
 
+  /** Line Disc. % (0–100) and the line amount after it, before GST. */
+  const lineDisc = (l: Line) => Math.min(100, Math.max(0, num(l.discount ?? "")))
+  const lineNet = (l: Line) => round2(num(l.quantity) * round2(num(l.unitPrice)) * (1 - lineDisc(l) / 100))
+
   // Any change to lines / discount / shipping recalculates the total again (drops a hand-typed total).
   const resetTotal = () => setTotalOverride(null)
 
   const totals = useMemo(() => {
     // Excl.-GST prices are saved at 2 decimals, so add them up the same way the server does.
-    const subtotal = round2(lines.reduce((s, l) => s + num(l.quantity) * round2(num(l.unitPrice)), 0))
-    const cgst = round2((subtotal * rates.cgst) / 100)
-    const sgst = round2((subtotal * rates.sgst) / 100)
-    const igst = round2((subtotal * rates.igst) / 100)
-    const tax = round2(cgst + sgst + igst)
-    const calculated = round2(Math.max(0, subtotal - num(discount)) + tax + num(shippingFee))
-    // With GST-inclusive prices the total is what the admin priced the goods at: GST is inside it, never added again.
-    // Splitting a price into price + GST can be off by a few paise; that gap is shown (and saved) as round off.
-    const inclTotal = inclGst ? round2(lines.reduce((s, l) => s + num(l.quantity) * num(shownPrice(l)), 0)) : 0
-    const raw = inclGst ? round2(Math.max(0, inclTotal - num(discount)) + num(shippingFee)) : calculated
-    return { subtotal, tax, calculated, roundOff: round2(raw - calculated), raw, total: totalOverride !== null ? num(totalOverride) : raw }
+    // Line amounts are after the line Disc. %, before GST (as the server stores them).
+    const subtotal = round2(lines.reduce((s, l) => s + lineNet(l), 0))
+    // The order discount also comes off before GST: GST is charged on the taxable value.
+    const taxable = round2(Math.max(0, subtotal - num(discount)))
+    // GST per line, rounded per line (as the server and Tally do), on each line's share of the taxable value.
+    const gstOn = (v: number) => {
+      const share = subtotal > 0 ? v / subtotal : 0
+      const one = (pct: number) => round2(lines.reduce((s, l) => s + round2((lineNet(l) * share * pct) / 100), 0))
+      return one(rates.cgst) + one(rates.sgst) + one(rates.igst)
+    }
+    const tax = round2(gstOn(taxable))
+    const calculated = round2(taxable + tax + num(shippingFee))
+    // With GST-inclusive prices GST is inside the typed price, never added again. Splitting a price into
+    // price + GST can be off by a few paise; that gap is shown (and saved) as round off.
+    const inclTotal = inclGst ? round2(lines.reduce((s, l) => s + num(l.quantity) * num(shownPrice(l)) * (1 - lineDisc(l) / 100), 0)) : 0
+    const raw = inclGst ? round2(calculated + (inclTotal - round2(subtotal + gstOn(subtotal)))) : calculated
+    return { subtotal, taxable, tax, calculated, roundOff: round2(raw - calculated), raw, total: totalOverride !== null ? num(totalOverride) : raw }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines, rates, discount, shippingFee, totalOverride, inclGst])
 
@@ -350,10 +369,12 @@ export default function OrderEditor({ order }: { order?: any }) {
 
   const addProduct = (p: ProductHit) => {
     const first = p.variants[0]
+    const key = newKey()
+    setFocusTarget({ key, field: "qty" })
     setLines((prev) => [
       ...prev,
       {
-        key: newKey(), productId: p.id, title: p.title, sku: p.sku,
+        key, productId: p.id, title: p.title, sku: p.sku,
         variantId: p.hasVariants && first ? first.id : "",
         variants: p.variants, hasVariants: p.hasVariants && p.variants.length > 0,
         quantity: "1", unitPrice: String(p.hasVariants && first ? first.price : p.unitPrice),
@@ -362,7 +383,39 @@ export default function OrderEditor({ order }: { order?: any }) {
     ])
     setProductQuery("")
     setProductOpen(false)
+    setProductActive(0)
     resetTotal()
+  }
+
+  // Move focus to a line's field once it has rendered (used after adding a product and on Enter).
+  useEffect(() => {
+    if (!focusTarget) return
+    const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-line="${focusTarget.key}"][data-field="${focusTarget.field}"]`)
+    if (el) {
+      el.focus()
+      if (el instanceof HTMLInputElement) el.select()
+      setFocusTarget(null)
+    }
+  }, [focusTarget, lines])
+
+  /** Enter in a line field: qty -> price -> product search (so the next product can be typed straight away). */
+  const onLineKey = (key: string, field: "qty" | "price" | "disc") => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter") return
+    e.preventDefault()
+    if (field === "qty") setFocusTarget({ key, field: "price" })
+    else if (field === "price") setFocusTarget({ key, field: "disc" })
+    else { productInput.current?.focus(); setProductOpen(true) }
+  }
+
+  const onProductSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setProductOpen(true); setProductActive((i) => Math.min(i + 1, Math.max(0, productHits.length - 1))) }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setProductActive((i) => Math.max(0, i - 1)) }
+    else if (e.key === "Escape") setProductOpen(false)
+    else if (e.key === "Enter") {
+      e.preventDefault()
+      const hit = productOpen ? productHits[productActive] ?? productHits[0] : undefined
+      if (hit) addProduct(hit)
+    }
   }
 
   const pickCustomer = async (c: Customer) => {
@@ -436,6 +489,7 @@ export default function OrderEditor({ order }: { order?: any }) {
         ...(l.variantId ? { variantId: l.variantId } : {}),
         quantity: num(l.quantity),
         unitPrice: round2(num(l.unitPrice)),
+        discountPercent: round2(lineDisc(l)),
       })),
       shippingAddress: clean(shipping),
       billingAddress: clean(sameBilling ? shipping : billing),
@@ -597,7 +651,7 @@ export default function OrderEditor({ order }: { order?: any }) {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="text-left text-gray-500 dark:text-gray-400 text-xs">
-                <tr><th className="pb-2 pr-3 font-medium">Product</th><th className="pb-2 pr-3 font-medium w-24">Qty</th><th className="pb-2 pr-3 font-medium w-36">{inclGst ? "Price (incl. GST)" : "Price (excl. GST)"}</th><th className="pb-2 pr-3 font-medium w-28 text-right">Line total</th><th className="pb-2 w-8"></th></tr>
+                <tr><th className="pb-2 pr-3 font-medium">Product</th><th className="pb-2 pr-3 font-medium w-24">Qty</th><th className="pb-2 pr-3 font-medium w-36">{inclGst ? "Price (incl. GST)" : "Price (excl. GST)"}</th><th className="pb-2 pr-3 font-medium w-20" title="Discount on the price before GST">Disc. %</th><th className="pb-2 pr-3 font-medium w-28 text-right">Line total</th><th className="pb-2 w-8"></th></tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                 {lines.map((l) => (
@@ -623,11 +677,12 @@ export default function OrderEditor({ order }: { order?: any }) {
                       {!l.free && l.quote && <LineOffers line={l} hasClient={!!customer} onChoose={(choice) => updateLine(l.key, { offerChoice: choice })} onUseOfferPrice={() => updateLine(l.key, { priceTouched: false, inclPrice: undefined })} />}
                     </td>
                     <td className="py-2 pr-3">
-                      <input type="number" min={1} step={1} value={l.quantity} onChange={(e) => updateLine(l.key, { quantity: e.target.value })} className={`${inputCls} ${l.available !== undefined && num(l.quantity) > Math.max(0, l.available) ? "!border-red-400" : ""}`} />
+                      <input data-line={l.key} data-field="qty" onKeyDown={onLineKey(l.key, "qty")} type="number" min={1} step={1} value={l.quantity} onChange={(e) => updateLine(l.key, { quantity: e.target.value })} className={`${inputCls} ${l.available !== undefined && num(l.quantity) > Math.max(0, l.available) ? "!border-red-400" : ""}`} />
                       {l.available !== undefined && num(l.quantity) > Math.max(0, l.available) && <p className="text-xs text-red-500 mt-1">{l.available <= 0 ? "Out of stock" : `Only ${l.available} in stock`}</p>}
                     </td>
                     <td className="py-2 pr-3">
                       <input
+                        data-line={l.key} data-field="price" onKeyDown={onLineKey(l.key, "price")}
                         type="number" min={0} step="0.01"
                         value={shownPrice(l)}
                         onChange={(e) => {
@@ -643,8 +698,16 @@ export default function OrderEditor({ order }: { order?: any }) {
                         </p>
                       )}
                     </td>
+                    <td className="py-2 pr-3">
+                      <input
+                        data-line={l.key} data-field="disc" onKeyDown={onLineKey(l.key, "disc")}
+                        type="number" min={0} max={100} step="0.01" placeholder="0" value={l.discount ?? ""}
+                        onChange={(e) => { updateLine(l.key, { discount: e.target.value }); resetTotal() }}
+                        className={inputCls} aria-label="Line discount %"
+                      />
+                    </td>
                     <td className="py-2 pr-3 text-right font-medium text-gray-900 dark:text-gray-100 pt-4">
-                      {formatPrice(round2(num(l.quantity) * num(shownPrice(l))))}
+                      {formatPrice(round2(num(l.quantity) * num(shownPrice(l)) * (1 - lineDisc(l) / 100)))}
                       {inclGst && gstPct > 0 && <span className="block text-[11px] font-normal text-gray-500 dark:text-gray-400">incl. GST</span>}
                     </td>
                     <td className="py-2 pt-3"><button type="button" onClick={() => { setLines((p) => p.filter((x) => x.key !== l.key)); resetTotal() }} className="p-1.5 text-gray-400 hover:text-red-600" title="Remove"><Trash2 size={16} /></button></td>
@@ -658,7 +721,9 @@ export default function OrderEditor({ order }: { order?: any }) {
         <div ref={productBox} className="relative">
           <Plus className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
           <input
-            placeholder="Add product — type a name or SKU..."
+            ref={productInput}
+            onKeyDown={onProductSearchKey}
+            placeholder="Add product — type a name or SKU, ↑/↓ to choose, Enter to add..."
             value={productQuery}
             onChange={(e) => { setProductQuery(e.target.value); setProductOpen(true) }}
             onFocus={() => setProductOpen(true)}
@@ -667,9 +732,9 @@ export default function OrderEditor({ order }: { order?: any }) {
           {productOpen && (
             <ul className="absolute z-20 mt-1 w-full max-h-72 overflow-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg">
               {productHits.length === 0 && <li className="px-3 py-2 text-sm text-gray-400">No products found</li>}
-              {productHits.map((p) => (
+              {productHits.map((p, i) => (
                 <li key={p.id}>
-                  <button type="button" onClick={() => addProduct(p)} className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center justify-between gap-3">
+                  <button type="button" onMouseEnter={() => setProductActive(i)} onClick={() => addProduct(p)} className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${i === productActive ? "bg-primary-50 dark:bg-gray-700" : ""} flex items-center justify-between gap-3`}>
                     <span className="min-w-0">
                       <span className="font-medium text-gray-900 dark:text-gray-100">{p.title}</span>
                       <span className="block text-xs text-gray-500">{p.sku ? `SKU ${p.sku} · ` : ""}{p.hasVariants ? `${p.variants.length} variants` : `${p.available} in stock`}</span>
@@ -726,7 +791,7 @@ export default function OrderEditor({ order }: { order?: any }) {
           </div>
           <div className="space-y-2 text-sm">
             <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">{inclGst ? "Subtotal (excl. GST)" : "Subtotal"}</span><span>{formatPrice(totals.subtotal)}</span></div>
-            <div className="flex items-center justify-between gap-3"><span className="text-gray-600 dark:text-gray-400">Discount (₹)</span><input type="number" min={0} step="0.01" value={discount} onChange={(e) => { setDiscount(e.target.value); resetTotal() }} className={`${inputCls} !w-32 text-right`} /></div>
+            <div className="flex items-center justify-between gap-3"><span className="text-gray-600 dark:text-gray-400">Discount (₹, before GST)</span><input type="number" min={0} step="0.01" value={discount} onChange={(e) => { setDiscount(e.target.value); resetTotal() }} className={`${inputCls} !w-32 text-right`} /></div>
             {cartOffer && round2(num(discount)) !== round2(cartOffer.amount) && (
               <div className="flex items-center justify-between gap-3 rounded-lg bg-green-50 dark:bg-green-900/20 px-3 py-2 text-xs text-green-800 dark:text-green-300">
                 <span>Offer available: <b>{cartOffer.ruleName || "Order discount"}</b> ({formatPrice(cartOffer.amount)})</span>
@@ -734,6 +799,7 @@ export default function OrderEditor({ order }: { order?: any }) {
               </div>
             )}
             <div className="flex items-center justify-between gap-3"><span className="text-gray-600 dark:text-gray-400">Shipping (₹)</span><input type="number" min={0} step="0.01" value={shippingFee} onChange={(e) => { setShippingFee(e.target.value); setShippingTouched(true); resetTotal() }} className={`${inputCls} !w-32 text-right`} /></div>
+            {!inclGst && <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Taxable value</span><span>{formatPrice(totals.taxable)}</span></div>}
             <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">GST / taxes{rates.cgst + rates.sgst + rates.igst > 0 ? ` (${round2(rates.cgst + rates.sgst + rates.igst)}%)` : ""}</span><span>{formatPrice(totals.tax)}{inclGst && totals.tax > 0 ? " (included)" : ""}</span></div>
             {inclGst && totals.roundOff !== 0 && totalOverride === null && (
               <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Round off</span><span>{totals.roundOff > 0 ? "+" : "-"}{formatPrice(Math.abs(totals.roundOff))}</span></div>

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { effectiveLadderSource, roleTiersFor, tierFor } from './tiers';
 import { DynamicRuleType } from '@prisma/client';
 
 type LoyaltyEventType = 'ORDER_COMPLETED' | 'REVIEW_SUBMITTED' | 'USER_REGISTERED';
@@ -23,7 +24,7 @@ interface LoyaltyEventContext {
 }
 
 interface AwardResult {
-  ruleId: string;
+  ruleId: string | null;
   ruleName: string;
   points: number;
   description: string;
@@ -60,8 +61,11 @@ export class LoyaltyEarningService {
 
     // Rules target roles by name (e.g. "wholesaler"); callers may pass nothing or the BUYER enum,
     // so always use the user's own role name.
-    const who = await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, roleRel: { select: { name: true } } } });
+    const who = await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, roleRel: { select: { name: true, label: true, rupeesPerPoint: true } } } });
     context = { ...context, userRole: who?.roleRel?.name || who?.role || context.userRole };
+
+    // The role's own earning rate: every ₹N spent earns 1 point (set on the role, same for all its users).
+    const roleAward = eventType === 'ORDER_COMPLETED' ? await this.rolePoints(userId, who?.roleRel ?? null, context) : null;
 
     const now = new Date();
     // The end date is a calendar date: a rule still applies through the whole of that day (same as the rules engine).
@@ -81,9 +85,7 @@ export class LoyaltyEarningService {
       orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
     });
 
-    if (rules.length === 0) return [];
-
-    const results: AwardResult[] = [];
+    const results: AwardResult[] = roleAward ? [roleAward] : [];
 
     for (const rule of rules) {
       try {
@@ -115,6 +117,35 @@ export class LoyaltyEarningService {
     }
 
     return results;
+  }
+
+  /**
+   * Points from the role's rupees-per-point rate for one delivered order. Returns null when the role has
+   * no rate, the order earns under 1 point, or this order already earned them (an order earns once).
+   */
+  private async rolePoints(
+    userId: string,
+    role: { name: string; label: string; rupeesPerPoint: any } | null,
+    context: LoyaltyEventContext,
+  ): Promise<AwardResult | null> {
+    const rate = role?.rupeesPerPoint != null ? Number(role.rupeesPerPoint) : 0;
+    if (!(rate > 0) || !context.orderAmount || !context.orderId) return null;
+    const points = Math.floor(context.orderAmount / rate);
+    if (points <= 0) return null;
+    const tag = `[order ${context.orderId}]`;
+    const already = await this.prisma.loyaltyTransaction.findFirst({
+      where: { account: { userId }, type: 'AUTO_EARN', ruleId: null, description: { contains: tag } },
+      select: { id: true },
+    });
+    if (already) return null;
+    const rupees = rate % 1 === 0 ? rate.toFixed(0) : rate.toFixed(2);
+    return {
+      ruleId: null,
+      ruleName: `${role!.label} points`,
+      points,
+      description: `${role!.label} rate: 1 point per ₹${rupees} spent ${tag}`,
+      type: 'ROLE_EARN',
+    };
   }
 
   /** Gives back wallet credit a cancelled order had used (once per order). */
@@ -157,7 +188,7 @@ export class LoyaltyEarningService {
       }),
       this.prisma.loyaltyAccount.update({
         where: { id: account.id },
-        data: { points, lifetimePoints, tier: this.calculateTier(lifetimePoints) },
+        data: { points, lifetimePoints, tier: tierFor(lifetimePoints, effectiveLadderSource(account.tierThresholds, await roleTiersFor(this.prisma, userId))) },
       }),
     ]);
     return earned;
@@ -422,7 +453,7 @@ export class LoyaltyEarningService {
 
     const newPoints = account.points + totalPoints;
     const newLifetime = account.lifetimePoints + totalPoints;
-    const tier = this.calculateTier(newLifetime);
+    const tier = tierFor(newLifetime, effectiveLadderSource(account.tierThresholds, await roleTiersFor(this.prisma, userId)));
 
     // Atomic transaction: create transaction records + update account
     await this.prisma.$transaction([
@@ -450,15 +481,6 @@ export class LoyaltyEarningService {
     this.logger.log(`Awarded ${totalPoints} points to user ${userId} from ${results.length} rules`);
   }
 
-  /**
-   * Calculate loyalty tier based on lifetime points.
-   */
-  private calculateTier(lifetimePoints: number): string {
-    if (lifetimePoints >= 10000) return 'platinum';
-    if (lifetimePoints >= 5000) return 'gold';
-    if (lifetimePoints >= 1000) return 'silver';
-    return 'bronze';
-  }
 
   /**
    * Generate a unique referral code for a user.

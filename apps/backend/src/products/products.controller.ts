@@ -94,6 +94,15 @@ export class ProductsController {
     return { products, count: products.length };
   }
 
+  @Get('suggest')
+  @ApiOperation({ summary: 'Search-box suggestions: published products matching the text, typos of one letter allowed' })
+  @ApiQuery({ name: 'q', required: true })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  async suggest(@Query('q') q?: string, @Query('limit') limit?: string) {
+    const n = Math.min(20, Math.max(1, Number(limit) || 8));
+    return { products: await this.productsService.suggest(q || '', n) };
+  }
+
   @Get(':handle')
   @ApiOperation({ summary: 'Get a single product by its handle (slug)' })
   @ApiResponse({ status: 200, description: 'Product found' })

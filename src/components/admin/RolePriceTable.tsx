@@ -46,13 +46,32 @@ export default function RolePriceTable({
   product: selectedProduct,
   reloadKey = 0,
   onChange,
+  saveRef,
 }: {
   product: RolePriceProduct
   reloadKey?: number
   onChange?: () => void
+  /** Set by the table: saves every row edited but not yet saved. The product form calls it from Save Changes. */
+  saveRef?: React.MutableRefObject<(() => Promise<boolean>) | null>
 }) {
   const [roles, setRoles] = useState<Role[]>([])
-  const [rolePrices, setRolePrices] = useState<RolePrice[]>([])
+  const [rolePrices, setRolePricesState] = useState<RolePrice[]>([])
+  // Refs mirror the rows, toggles and unsaved ids synchronously, so a save started right after an edit
+  // (blur, then a click on Save Changes) sees the edit even before React re-renders.
+  const rowsRef = useRef<RolePrice[]>([])
+  const togglesRef = useRef<Record<string, boolean>>({})
+  const dirtyRef = useRef<Set<string>>(new Set())
+  const [dirtyCount, setDirtyCount] = useState(0)
+  const setRolePrices = (next: RolePrice[] | ((prev: RolePrice[]) => RolePrice[])) => {
+    const value = typeof next === "function" ? next(rowsRef.current) : next
+    rowsRef.current = value
+    setRolePricesState(value)
+  }
+  const markDirty = (id: string, on = true) => {
+    if (on) dirtyRef.current.add(id)
+    else dirtyRef.current.delete(id)
+    setDirtyCount(dirtyRef.current.size)
+  }
   const [loadingRoles, setLoadingRoles] = useState(true)
   const [loadingPrices, setLoadingPrices] = useState(false)
   const [savingId, setSavingId] = useState<string | null>(null)
@@ -69,7 +88,15 @@ export default function RolePriceTable({
 
   // Active toggles (local state for immediate feedback) — keyed by row id, not role id,
   // since a role can now have several independently-active tiers.
-  const [activeToggles, setActiveToggles] = useState<Record<string, boolean>>({})
+  const [activeToggles, setActiveTogglesState] = useState<Record<string, boolean>>({})
+  const setActiveToggles = (next: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>)) => {
+    const value = typeof next === "function" ? next(togglesRef.current) : next
+    togglesRef.current = value
+    setActiveTogglesState(value)
+  }
+
+  // Prices come back from the API as strings (Decimal): keep them as numbers in the table.
+  const normalize = (rp: any): RolePrice => ({ ...rp, price: Number(rp.price), minQty: Number(rp.minQty) })
 
   const loadRoles = useCallback(async () => {
     setLoadingRoles(true)
@@ -91,12 +118,14 @@ export default function RolePriceTable({
     try {
       const res = await fetch(`/api/pricing/role-prices?productId=${productId}`, { credentials: "include", headers: { Authorization: `Bearer ${localStorage.getItem("token") || ""}` } })
       const data = await res.json()
-      const list: RolePrice[] = Array.isArray(data) ? data : data.rolePrices ?? []
+      const list: RolePrice[] = (Array.isArray(data) ? data : data.rolePrices ?? []).map(normalize)
       setRolePrices(list)
       // Initialize active toggles from loaded data, keyed by each tier's own row id.
       const toggles: Record<string, boolean> = {}
       list.forEach((rp) => { toggles[rp.id] = rp.isActive })
       setActiveToggles(toggles)
+      dirtyRef.current = new Set()
+      setDirtyCount(0)
       setExpandedRoles(new Set())
     } catch (e) {
       console.error(e)
@@ -117,7 +146,7 @@ export default function RolePriceTable({
   // All saved/local tiers for a role, sorted by minimum quantity — this is now the
   // authoritative way to read a role's pricing (a role can have several tiers).
   const getRoleTiers = (roleId: string): RolePrice[] =>
-    rolePrices.filter((rp) => rp.roleId === roleId).sort((a, b) => a.minQty - b.minQty)
+    rowsRef.current.filter((rp) => rp.roleId === roleId).sort((a, b) => a.minQty - b.minQty)
 
   // Rows to actually render for a role: its real tiers, or — if none exist yet — a single
   // synthetic "Not set" placeholder row so the table still shows exactly one editable row
@@ -162,26 +191,29 @@ export default function RolePriceTable({
       isActive: true,
     }
     setRolePrices((prev) => [...prev, newRow])
+    markDirty(id)
     setExpandedRoles((prev) => new Set(prev).add(roleId))
     // Jump straight into editing the new tier's price so the admin can type immediately.
     setEditingCell({ rowId: id, roleId, field: "price" })
     setEditValue(String(newRow.price))
   }
 
-  const handleSaveRow = async (rowId: string, roleId: string) => {
-    if (!selectedProduct) return
-    const row = rolePrices.find((rp) => rp.id === rowId)
+  const handleSaveRow = async (rowId: string, roleId: string, quiet = false): Promise<boolean> => {
+    if (!selectedProduct) return false
+    const say = (msg: string) => { if (!quiet) alert(msg) }
+    const row = rowsRef.current.find((rp) => rp.id === rowId)
     const price = row?.price ?? 0
     const minQty = row?.minQty ?? 1
-    const isActive = activeToggles[rowId] ?? row?.isActive ?? true
+    const isActive = togglesRef.current[rowId] ?? row?.isActive ?? true
     const isNew = rowId.startsWith("new-")
+    if (isNew && !row) return true // the "Not set" placeholder: nothing typed, nothing to save
 
     // Tiers are quantity price breaks above the role's minimum order quantity (the first row).
     const roleRows = getRoleTiers(roleId)
     const base = roleRows.find((rp) => rp.id !== rowId) && roleRows[0]?.id !== rowId ? roleRows[0] : null
     if (base && minQty <= base.minQty) {
-      alert(`A tier must start above the minimum order quantity (${base.minQty}).`)
-      return
+      say(`A tier must start above the minimum order quantity (${base.minQty}).`)
+      return false
     }
 
     setSavingId(rowId)
@@ -196,11 +228,14 @@ export default function RolePriceTable({
         })
         if (res.ok) {
           const data = await res.json()
-          setRolePrices((prev) => prev.map((rp) => (rp.id === rowId ? (data.rolePrice ?? data) : rp)))
+          setRolePrices((prev) => prev.map((rp) => (rp.id === rowId ? normalize(data.rolePrice ?? data) : rp)))
+          markDirty(rowId, false)
           onChange?.()
+          return true
         } else {
-          const d = await res.json()
-          alert(d.message || "Failed to update tier")
+          const d = await res.json().catch(() => ({}))
+          say(d.message || "Failed to update tier")
+          return false
         }
       } else {
         // Create
@@ -212,26 +247,46 @@ export default function RolePriceTable({
         })
         if (res.ok) {
           const data = await res.json()
-          const created: RolePrice = data.rolePrice ?? data
+          const created: RolePrice = normalize(data.rolePrice ?? data)
           setRolePrices((prev) => prev.map((rp) => (rp.id === rowId ? created : rp)))
+          markDirty(rowId, false)
           setActiveToggles((prev) => {
             if (prev[rowId] === undefined) return prev
             const { [rowId]: moved, ...rest } = prev
             return { ...rest, [created.id]: moved }
           })
           onChange?.()
+          return true
         } else {
-          const d = await res.json()
-          alert(d.message || "Failed to create tier")
+          const d = await res.json().catch(() => ({}))
+          say(d.message || "Failed to create tier")
+          return false
         }
       }
     } catch (e) {
       console.error(e)
-      alert("Failed to save")
+      say("Failed to save")
+      return false
     } finally {
       setSavingId(null)
     }
   }
+
+  // Save every edited row. Base rows (the role's MOQ row) go first, so tiers are checked against the saved MOQ.
+  const saveAll = async (): Promise<boolean> => {
+    const ids = Array.from(dirtyRef.current)
+    if (ids.length === 0) return true
+    const rows = ids.map((id) => rowsRef.current.find((r) => r.id === id)).filter(Boolean) as RolePrice[]
+    rows.sort((a, b) => a.minQty - b.minQty)
+    const failed: string[] = []
+    for (const r of rows) {
+      const ok = await handleSaveRow(r.id, r.roleId, true)
+      if (!ok) failed.push(`${getRoleById(r.roleId)?.label || "Role"} (from ${r.minQty} units)`)
+    }
+    if (failed.length) alert(`These role prices could not be saved:\n${failed.join("\n")}\n\nCheck them on the Role Pricing tab.`)
+    return failed.length === 0
+  }
+  if (saveRef) saveRef.current = saveAll
 
   const handleDelete = async (rowId: string) => {
     // The first row is the role's base price + minimum order quantity: the tiers hang off it.
@@ -246,6 +301,7 @@ export default function RolePriceTable({
     // An unsaved local tier — just drop it, nothing to delete server-side.
     if (rowId.startsWith("new-")) {
       setRolePrices((prev) => prev.filter((rp) => rp.id !== rowId))
+      markDirty(rowId, false)
       return
     }
     if (!confirm("Delete this tier?")) return
@@ -259,6 +315,7 @@ export default function RolePriceTable({
       })
       if (res.ok) {
         setRolePrices((prev) => prev.filter((rp) => rp.id !== rowId))
+        markDirty(rowId, false)
         onChange?.()
       } else {
         alert("Failed to delete")
@@ -273,12 +330,14 @@ export default function RolePriceTable({
 
   const handleToggleActive = (rowId: string) => {
     setActiveToggles((prev) => ({ ...prev, [rowId]: !(prev[rowId] ?? true) }))
+    // A toggle on the "Not set" placeholder has no row to save yet.
+    if (rowsRef.current.some((rp) => rp.id === rowId)) markDirty(rowId)
   }
 
   // ---- Inline editing ----
 
   const startEditing = (rowId: string, roleId: string, field: "price" | "minQty") => {
-    const row = rolePrices.find((rp) => rp.id === rowId)
+    const row = rowsRef.current.find((rp) => rp.id === rowId)
     const value = field === "price" ? (row?.price ?? 0) : (row?.minQty ?? 1)
     setEditingCell({ rowId, roleId, field })
     setEditValue(String(value))
@@ -308,10 +367,11 @@ export default function RolePriceTable({
           roleId,
           price: field === "price" ? rounded : 0,
           minQty: field === "minQty" ? rounded : 1,
-          isActive: activeToggles[rowId] ?? true,
+          isActive: togglesRef.current[rowId] ?? true,
         },
       ]
     })
+    markDirty(rowId)
     setEditingCell(null)
   }
 
@@ -334,6 +394,10 @@ export default function RolePriceTable({
             </div>
           ) : (
             <div className="overflow-x-auto">
+            {/* Always takes its space: if it appeared on blur, the Save button would move mid-click and the click would be lost. */}
+            <p className={`px-4 py-2 text-xs bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 border-b border-amber-100 dark:border-amber-900/40 ${dirtyCount > 0 ? "" : "invisible"}`}>
+              {dirtyCount} role price row{dirtyCount === 1 ? "" : "s"} not saved yet. Use each row&apos;s save icon{saveRef ? ", or Save Changes below" : ""}.
+            </p>
             <table className="w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800">
                 <tr>
@@ -411,7 +475,7 @@ export default function RolePriceTable({
                                 value={editValue}
                                 onChange={(e) => setEditValue(e.target.value)}
                                 onBlur={commitEdit}
-                                onKeyDown={(e) => { if (e.key === "Enter") commitEdit(); if (e.key === "Escape") setEditingCell(null) }}
+                                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitEdit() } if (e.key === "Escape") { e.preventDefault(); setEditingCell(null) } }}
                                 autoFocus
                                 className="w-28 px-2 py-1 border border-primary-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
                               />
@@ -452,7 +516,7 @@ export default function RolePriceTable({
                                 value={editValue}
                                 onChange={(e) => setEditValue(e.target.value)}
                                 onBlur={commitEdit}
-                                onKeyDown={(e) => { if (e.key === "Enter") commitEdit(); if (e.key === "Escape") setEditingCell(null) }}
+                                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitEdit() } if (e.key === "Escape") { e.preventDefault(); setEditingCell(null) } }}
                                 autoFocus
                                 className="w-20 px-2 py-1 border border-primary-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
                               />

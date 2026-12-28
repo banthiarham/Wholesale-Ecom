@@ -1,3 +1,4 @@
+import { OFFLINE_PROVIDERS } from './payment-sync';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { OrderStatus, PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -20,6 +21,8 @@ interface Actor { id: string; isAdmin: boolean }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** Payment states receipts may move between; refunds and refunded payments are left alone. */
+/** Paid outside the system: nothing shows the money arrived until a receipt is recorded. */
+
 const RECEIPT_DRIVEN: PaymentStatus[] = [PaymentStatus.PENDING, PaymentStatus.AUTHORIZED, PaymentStatus.CAPTURED, PaymentStatus.FAILED];
 
 /**
@@ -43,6 +46,16 @@ export class PaymentReceiptsService {
     const balance = round2(Math.max(0, total - paid));
     const state = paid <= 0 ? 'UNPAID' : paid + 0.005 < total ? 'PARTIALLY_PAID' : paid > total + 0.005 ? 'OVERPAID' : 'PAID';
     return { total: round2(total), paid: round2(paid), pendingVerification: pending, balance, state, hasReceipts, receiptsTotal: verified };
+  }
+
+  /**
+   * summarize() as the accounts see it (ledger, receipt allocation): an offline order marked paid with no
+   * receipt behind it (COD is marked on delivery) has had nothing received against it yet.
+   */
+  static accountSummary(total: number, payment: { status: string; provider?: string; receipts?: { amount: any; status: string }[] } | null) {
+    const sum = PaymentReceiptsService.summarize(total, payment);
+    if (sum.hasReceipts || !payment || !OFFLINE_PROVIDERS.has(String(payment.provider).toUpperCase())) return sum;
+    return { ...sum, paid: 0, balance: sum.total, state: 'UNPAID' as const };
   }
 
   private async loadOrder(orderId: string, actor: Actor) {

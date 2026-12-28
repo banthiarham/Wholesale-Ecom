@@ -33,6 +33,7 @@ interface OrderDetail {
   taxAmount?: number | null
   shippingAmount?: number | null
   discountAmount?: number | null
+  walletAmount?: number | string | null
   roundOffAmount?: number | null
   createdAt: string
   deliveredAt?: string | null
@@ -65,6 +66,8 @@ interface Partner {
 }
 
 const STATUSES = ["PENDING", "PROCESSING", "SHIPPED", "DELIVERED", "CANCELLED"]
+// Orders only move forward (the API refuses a move back), so only later steps get a button.
+const STATUS_RANK: Record<string, number> = { PENDING: 0, CONFIRMED: 1, PROCESSING: 2, SHIPPED: 3, DELIVERED: 4 }
 
 const TIMELINE_STEPS = [
   { key: "PLACED", label: "Order Placed", icon: ClipboardCheck },
@@ -231,6 +234,9 @@ export default function AdminOrderDetailPage() {
 
   const isCancelled = ["CANCELLED", "REFUNDED"].includes(order.status)
   const timelineIdx = getTimelineStepIndex(order)
+  // Cash, bank and UPI orders move on before the money is in: don't call that step "successful".
+  const unpaid = ["PENDING", "FAILED"].includes(order.payment?.status || "PENDING")
+  const timelineSteps = TIMELINE_STEPS.map((s) => (s.key === "PAID" && unpaid ? { ...s, label: "Payment Pending" } : s))
   const refund = order.payment?.refunds?.[0] || null
   const paymentStatus = (order.payment?.status || order.paymentStatus || "PENDING").toUpperCase()
   const selectedPartner = partners.find((p) => p.id === selectedPartnerId)
@@ -303,7 +309,7 @@ export default function AdminOrderDetailPage() {
         ) : (
           <>
             <div className="hidden md:flex items-start">
-              {TIMELINE_STEPS.map((step, i) => {
+              {timelineSteps.map((step, i) => {
                 const done = i <= timelineIdx
                 const current = i === timelineIdx && timelineIdx < TIMELINE_STEPS.length - 1
                 const Icon = step.icon
@@ -323,7 +329,7 @@ export default function AdminOrderDetailPage() {
               })}
             </div>
             <div className="md:hidden">
-              {TIMELINE_STEPS.map((step, i) => {
+              {timelineSteps.map((step, i) => {
                 const done = i <= timelineIdx
                 const Icon = step.icon
                 return (
@@ -431,8 +437,9 @@ export default function AdminOrderDetailPage() {
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Shipping</span><span className={shippingFee === 0 ? "text-green-600 dark:text-green-400" : "text-gray-900 dark:text-gray-100"}>{shippingFee === 0 ? "Free" : formatPrice(shippingFee)}</span></div>
                 <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">GST / Taxes</span><span className="text-gray-900 dark:text-gray-100">{formatPrice(taxAmount)}</span></div>
                 {roundOffAmount !== 0 && <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Round off</span><span className="text-gray-900 dark:text-gray-100">{roundOffAmount > 0 ? "" : "-"}{formatPrice(Math.abs(roundOffAmount))}</span></div>}
+                {Number(order.walletAmount ?? 0) > 0 && <div className="flex justify-between"><span className="text-gray-600 dark:text-gray-400">Paid from wallet</span><span className="text-green-600 dark:text-green-400">-{formatPrice(Number(order.walletAmount))}</span></div>}
                 <div className="flex justify-between border-t border-gray-100 dark:border-gray-800 pt-2 text-base font-bold">
-                  <span className="text-gray-900 dark:text-gray-100">Grand Total</span>
+                  <span className="text-gray-900 dark:text-gray-100">{Number(order.walletAmount ?? 0) > 0 ? "To pay" : "Grand Total"}</span>
                   <span className="text-primary-700 dark:text-primary-400">{formatPrice(Number(order.totalAmount))}</span>
                 </div>
               </div>
@@ -524,7 +531,7 @@ export default function AdminOrderDetailPage() {
             <div className="admin-card-static p-6">
               <h2 className="font-semibold text-gray-900 dark:text-gray-100 mb-3">Update Status</h2>
               <div className="flex flex-wrap gap-2">
-                {STATUSES.filter((s) => s !== order.status && s !== "CANCELLED").map((s) => (
+                {STATUSES.filter((s) => STATUS_RANK[s] > (STATUS_RANK[order.status] ?? -1)).map((s) => (
                   <button
                     key={s}
                     onClick={() => updateStatus(s)}

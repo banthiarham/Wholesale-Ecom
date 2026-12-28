@@ -30,6 +30,7 @@ interface OrderDetail {
   shippingAmount?: number | null
   discountAmount?: number | null
   roundOffAmount?: number | null
+  walletAmount?: number | string | null
   currency: string
   createdAt: string
   updatedAt: string
@@ -401,6 +402,9 @@ export default function OrderDetailPage() {
   const canReorder = !["CANCELLED"].includes(order.status)
   const isCancelled = ["CANCELLED", "REFUNDED"].includes(order.status)
   const timelineIdx = getTimelineStepIndex(order)
+  // Cash, bank and UPI orders move on before the money is in: don't call that step "successful".
+  const unpaid = ["PENDING", "FAILED"].includes(order.payment?.status || "PENDING")
+  const timelineSteps = TIMELINE_STEPS.map((s) => (s.key === "PAID" && unpaid ? { ...s, label: "Payment Pending" } : s))
 
   // Prefer the persisted breakdown columns (real tax/shipping/round-off actually
   // charged); older orders placed before these columns existed fall back to a
@@ -491,7 +495,7 @@ export default function OrderDetailPage() {
                 <>
                   {/* Desktop: horizontal */}
                   <div className="hidden md:flex items-start">
-                    {TIMELINE_STEPS.map((step, i) => {
+                    {timelineSteps.map((step, i) => {
                       const done = i <= timelineIdx
                       const current = i === timelineIdx && timelineIdx < TIMELINE_STEPS.length - 1
                       const StepIcon = step.icon
@@ -514,7 +518,7 @@ export default function OrderDetailPage() {
 
                   {/* Mobile: vertical */}
                   <div className="md:hidden space-y-0">
-                    {TIMELINE_STEPS.map((step, i) => {
+                    {timelineSteps.map((step, i) => {
                       const done = i <= timelineIdx
                       const StepIcon = step.icon
                       return (
@@ -697,7 +701,10 @@ export default function OrderDetailPage() {
                   {roundOffAmount !== 0 && (
                     <div className="flex justify-between"><span>Round off</span><span className="text-gray-900">{roundOffAmount > 0 ? "+" : "-"}{formatPrice(Math.abs(roundOffAmount))}</span></div>
                   )}
-                  <div className="flex justify-between text-base font-bold pt-2 border-t border-gray-100"><span className="text-gray-900">Grand Total</span><span className="text-primary-700">{formatPrice(Number(order.totalAmount))}</span></div>
+                  {Number(order.walletAmount ?? 0) > 0 && (
+                    <div className="flex justify-between"><span>Paid from wallet</span><span className="text-green-600 font-medium">-{formatPrice(Number(order.walletAmount))}</span></div>
+                  )}
+                  <div className="flex justify-between text-base font-bold pt-2 border-t border-gray-100"><span className="text-gray-900">{Number(order.walletAmount ?? 0) > 0 ? "To pay" : "Grand Total"}</span><span className="text-primary-700">{formatPrice(Number(order.totalAmount))}</span></div>
                 </div>
               </div>
 

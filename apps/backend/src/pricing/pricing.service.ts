@@ -385,9 +385,16 @@ export class PricingService {
     };
   }
 
+  /**
+   * Checks a coupon and works out its discount. Order-level coupons (PERCENTAGE / FLAT) apply to the
+   * subtotal. Product coupons (loyalty rewards) apply only to the matching product lines, for up to
+   * productQty units: PRODUCT_FREE makes them free, PRODUCT_PERCENT takes value % off them and
+   * PRODUCT_PRICE sells them at value per unit. A personal coupon (userId set) only works for that user.
+   */
   async applyCoupon(
     code: string,
     subtotal: number,
+    ctx: { userId?: string; items?: { productId: string; variantId?: string | null; quantity: number; unitPrice: number }[] } = {},
   ): Promise<{
     valid: boolean;
     discountAmount: number;
@@ -395,7 +402,7 @@ export class PricingService {
     coupon?: any;
   }> {
     const coupon = await this.prisma.coupon.findUnique({
-      where: { code: code.toUpperCase() },
+      where: { code: (code || '').trim().toUpperCase() },
     });
 
     if (!coupon) {
@@ -404,6 +411,10 @@ export class PricingService {
 
     if (!coupon.isActive) {
       return { valid: false, discountAmount: 0, message: 'Coupon is inactive' };
+    }
+
+    if (coupon.userId && coupon.userId !== ctx.userId) {
+      return { valid: false, discountAmount: 0, message: ctx.userId ? 'This coupon belongs to another account' : 'Sign in to use this coupon' };
     }
 
     const now = new Date();
@@ -424,11 +435,31 @@ export class PricingService {
     }
 
     let discountAmount = 0;
-    if (coupon.type === 'PERCENTAGE') {
+    if (coupon.productId) {
+      const lines = (ctx.items || [])
+        .filter((i) => i.productId === coupon.productId && (!coupon.variantId || i.variantId === coupon.variantId) && i.quantity > 0)
+        .sort((a, b) => a.unitPrice - b.unitPrice);
+      if (!lines.length) {
+        return { valid: false, discountAmount: 0, message: 'Add the reward product to your cart to use this coupon' };
+      }
+      let left = Math.max(1, coupon.productQty || 1);
+      for (const l of lines) {
+        if (left <= 0) break;
+        const qty = Math.min(left, l.quantity);
+        left -= qty;
+        const perUnit =
+          coupon.type === 'PRODUCT_FREE' ? l.unitPrice
+          : coupon.type === 'PRODUCT_PERCENT' ? l.unitPrice * (Number(coupon.value) / 100)
+          : coupon.type === 'PRODUCT_PRICE' ? Math.max(0, l.unitPrice - Number(coupon.value))
+          : 0;
+        discountAmount += perUnit * qty;
+      }
+    } else if (coupon.type === 'PERCENTAGE') {
       discountAmount = subtotal * (Number(coupon.value) / 100);
     } else {
       discountAmount = Number(coupon.value);
     }
+    discountAmount = Math.round(Math.min(discountAmount, subtotal) * 100) / 100;
 
     return { valid: true, discountAmount, message: 'Coupon applied', coupon };
   }

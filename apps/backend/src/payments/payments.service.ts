@@ -1,3 +1,4 @@
+import { OFFLINE_PROVIDERS } from '../orders/payment-sync';
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentStatus, OrderStatus, UserRole, RefundStatus } from '@prisma/client';
@@ -100,6 +101,10 @@ export class PaymentsService {
     const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { status: true, totalAmount: true } });
     if (!order) throw new NotFoundException('Order not found');
     const payment = await this.prisma.payment.findUnique({ where: { orderId } });
+    // Cash, bank, UPI and cheque orders become paid by recording the money, not by switching the status.
+    if (status === PaymentStatus.CAPTURED && OFFLINE_PROVIDERS.has(String(payment?.provider || 'COD').toUpperCase())) {
+      throw new BadRequestException('Record a receipt for this order: it shows as paid once the receipts cover the total.');
+    }
     // An order without a payment record gets one (Cash on Delivery) the first time its status is set.
     const updated = payment
       ? await this.prisma.payment.update({ where: { orderId }, data: { status, ...(providerRef ? { providerRef } : {}) } })

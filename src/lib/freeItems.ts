@@ -45,3 +45,16 @@ export function freeQuantityFor(line: FreeLine, paidQuantity: number): number {
   }
   return line.quantity
 }
+
+/**
+ * A free product the shopper claimed as a loyalty reward. Also a zero-price row (so it counts as a free
+ * item above and is never repriced or edited), but it is listed on its own: it isn't earned by a paid line.
+ */
+export const isRewardItem = (item: any): boolean => item?.metadata?.loyaltyReward === true
+
+/**
+ * A free product added because the cart reached a value set in a "Free product over cart value" rule.
+ * Earned by the whole cart, not one line, so it is listed on its own; it can't be removed (it comes back
+ * while the cart qualifies) and goes away by itself when the cart drops below the value.
+ */
+export const isCartGiftItem = (item: any): boolean => item?.metadata?.bogo === true && item?.metadata?.offerKind === "CART_VALUE"

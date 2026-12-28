@@ -91,7 +91,7 @@ export default function AdminBulkProductUploadPage() {
       "In stock?": 1, Stock: 200, Description: "Product description here",
       "Regular price": 1299, "Sale price": 999, Categories: "Electronics",
       Tags: "tag1, tag2", Images: "https://example.com/img1.jpg, https://example.com/img2.jpg",
-      Brands: "Vendor Name", "HSN Code": "8517",
+      Brands: "Vendor Name", "HSN Code": "8517", "Cost of goods": 750,
     }
     // Sample role price on the first role only, so it is clear both cells go together.
     if (roles.length > 0) {
@@ -325,6 +325,7 @@ export default function AdminBulkProductUploadPage() {
                 { col: "Name", req: "Yes", desc: "Product name", ex: "Power Bank 20000mAh" },
                 { col: "HSN Code", req: "No", desc: "HSN/SAC code printed on invoices. Replaces the saved code when filled", ex: "8507" },
                 { col: "Regular price / Sale price", req: "Yes", desc: "Sale price is used when present; otherwise regular price", ex: "1299 / 999" },
+                { col: "Cost of goods", req: "No", desc: "Purchase cost per unit (also read from a \"Cost Price\" column). If the product's category has a margin, its price is set from this", ex: "750" },
                 { col: "Min Quantity - Role / Wholesale Price - Role", req: "No", desc: "Role price tier: minimum quantity to unlock it, and the price per unit. Fill both cells for a role", ex: "20 / 899" },
                 { col: "Stock", req: "No", desc: "Current inventory quantity", ex: "200" },
                 { col: "Description", req: "No", desc: "Full description; short description is used as fallback", ex: "High capacity..." },

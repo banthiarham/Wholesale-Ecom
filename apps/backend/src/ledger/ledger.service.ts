@@ -74,6 +74,22 @@ export class LedgerService {
     return this.getLedger(userId);
   }
 
+  /**
+   * Balances for an invoice, as of now: Current Balance is everything the customer owes; Previous Balance is
+   * that without what is still unpaid on this invoice. Positive = the customer owes us (Dr), negative = advance (Cr).
+   */
+  async getInvoiceBalance(orderId: string, ownerId?: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, include: { payment: { include: { receipts: true } } } });
+    if (!order || (ownerId && order.userId !== ownerId)) throw new NotFoundException('Order not found');
+    const { summary } = await this.getLedger(order.userId);
+    // Same rule as the statement: without receipts only gateway or wallet payments count as paid.
+    const paid = PaymentReceiptsService.accountSummary(Number(order.totalAmount), order.payment as any).paid;
+    const open = order.status !== 'CANCELLED' && order.payment?.status !== 'REFUNDED';
+    const due = open ? Math.max(0, Number(order.totalAmount) - paid) : 0;
+    const current = round2(summary.totalOutstanding);
+    return { previous: round2(current - due), current, paid: round2(paid) };
+  }
+
   async getLedger(userId: string, filters: LedgerFilters = {}) {
     const dateFilter =
       filters.from || filters.to
@@ -158,6 +174,10 @@ export class LedgerService {
         }
         continue;
       }
+      // Cash, bank transfer, UPI and the like count as received only through a receipt an admin records
+      // (above). An order being placed or confirmed is not a receipt. Money that really came in on its own
+      // (an online gateway, or the customer's wallet) still shows.
+      if (Number(p.amount) <= 0 || PaymentReceiptsService.accountSummary(Number(p.amount), p).paid <= 0) continue;
       if ((filters.from && p.createdAt < filters.from) || (filters.to && p.createdAt > filters.to)) continue;
       entries.push({
         id: `payment-${p.id}`,
@@ -266,7 +286,8 @@ export class LedgerService {
     const returnRequests = returns.filter((r) => r.type === ReturnType.RETURN);
     const replacementRequests = returns.filter((r) => r.type === ReturnType.REPLACEMENT);
     // Paid so far per order: verified part-payment receipts, or the whole order once its payment is captured.
-    const paidOf = (o: (typeof orders)[number]) => PaymentReceiptsService.summarize(Number(o.totalAmount), o.payment as any).paid;
+    // Same rule as the entries: without receipts, only gateway or wallet payments count as paid.
+    const paidOf = (o: (typeof orders)[number]) => PaymentReceiptsService.accountSummary(Number(o.totalAmount), o.payment as any).paid;
     const openOrders = orders.filter((o) => o.status !== 'CANCELLED' && o.payment?.status !== 'REFUNDED');
 
     const openOrdersDue = openOrders.reduce((sum, o) => sum + Math.max(0, Number(o.totalAmount) - paidOf(o)), 0);

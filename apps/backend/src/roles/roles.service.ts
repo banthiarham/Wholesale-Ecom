@@ -32,6 +32,46 @@ export class RolesService {
     }));
   }
 
+  /** Everyone in a role, with their order count, spend and loyalty standing (for the role's Users tab). */
+  async usersInRole(id: string) {
+    const role = await this.prisma.role.findUnique({ where: { id }, select: { id: true } });
+    if (!role) throw new NotFoundException(`Role "${id}" not found`);
+    const users = await this.prisma.user.findMany({
+      where: { roleId: id },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true, firstName: true, lastName: true, email: true, phone: true, companyName: true, status: true, createdAt: true,
+        loyalty: { select: { points: true, lifetimePoints: true, tier: true, tierThresholds: true } },
+      },
+    });
+    const ids = users.map((u) => u.id);
+    const totals = ids.length
+      ? await this.prisma.order.groupBy({
+          by: ['userId'],
+          where: { userId: { in: ids }, status: { notIn: ['CANCELLED', 'REFUNDED'] as any } },
+          _count: { _all: true },
+          _sum: { totalAmount: true },
+        })
+      : [];
+    const byUser = new Map(totals.map((t) => [t.userId, t]));
+    return {
+      users: users.map((u) => {
+        const t = byUser.get(u.id);
+        const la = u.loyalty;
+        return {
+          id: u.id, name: `${u.firstName} ${u.lastName}`.trim(), email: u.email, phone: u.phone, companyName: u.companyName,
+          status: u.status, createdAt: u.createdAt,
+          orders: t?._count._all ?? 0,
+          spent: Number(t?._sum.totalAmount ?? 0),
+          points: la?.points ?? 0,
+          lifetimePoints: la?.lifetimePoints ?? 0,
+          tier: la?.tier ?? 'bronze',
+          ownTiers: Array.isArray(la?.tierThresholds) && (la!.tierThresholds as any[]).length > 0,
+        };
+      }),
+    };
+  }
+
   async findById(id: string) {
     const role = await this.prisma.role.findUnique({
       where: { id },

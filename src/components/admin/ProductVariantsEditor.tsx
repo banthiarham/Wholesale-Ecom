@@ -23,6 +23,8 @@ export interface VariantRowDraft {
   options: Record<string, string>
   sku: string
   price: string
+  /** Own cost price; blank = the product's cost price. */
+  costPrice: string
   inventoryQuantity: string
   /** Keys of this variant's images in the product pool, in the order customers see them (first = main). */
   imageKeys: string[]
@@ -91,6 +93,7 @@ function buildRows(
         options: combo,
         sku: slug([defaults.skuBase, ...names.map((n) => combo[n])].filter(Boolean).join("-")),
         price: defaults.price,
+        costPrice: "",
         inventoryQuantity: "0",
         imageKeys: [],
         isActive: true,
@@ -116,6 +119,7 @@ export function validateVariantState(state: VariantEditorState): string | null {
     skus.add(sku.toLowerCase())
     const price = Number(r.price)
     if (r.price.trim() === "" || !Number.isFinite(price) || price < 0) return `Variant "${label}" needs a valid price`
+    if (r.costPrice.trim() !== "" && !(Number(r.costPrice) >= 0)) return `Variant "${label}" has an invalid cost price`
     const stock = Number(r.inventoryQuantity)
     if (r.inventoryQuantity.trim() === "" || !Number.isInteger(stock) || stock < 0) return `Variant "${label}" needs a whole-number stock of 0 or more`
   }
@@ -126,7 +130,7 @@ export function validateVariantState(state: VariantEditorState): string | null {
 export function variantStateFromProduct(
   pool: PoolImage[],
   variantOptions: VariantOptionDraft[] | null | undefined,
-  variants: { id: string; options: Record<string, string>; sku: string; price: number | string; inventoryQuantity: number; images?: string[] | null; image?: string | null; isActive: boolean }[] | undefined,
+  variants: { id: string; options: Record<string, string>; sku: string; price: number | string; costPrice?: number | string | null; inventoryQuantity: number; images?: string[] | null; image?: string | null; isActive: boolean }[] | undefined,
 ): VariantEditorState {
   const options = (variantOptions || []).map((o) => ({ name: o.name, values: [...o.values] }))
   const rows: VariantRowDraft[] = (variants || []).map((v) => ({
@@ -134,6 +138,7 @@ export function variantStateFromProduct(
     options: { ...v.options },
     sku: v.sku,
     price: String(v.price),
+    costPrice: v.costPrice === null || v.costPrice === undefined ? "" : String(Number(v.costPrice)),
     inventoryQuantity: String(v.inventoryQuantity),
     imageKeys: (v.images && v.images.length ? v.images : v.image ? [v.image] : [])
       .map((src) => pool.find((im) => im.src === src)?.key)
@@ -191,7 +196,7 @@ export default function ProductVariantsEditor({
   /** Adds device files to the product pool and returns the new pool items. */
   onAddFiles: (files: File[]) => PoolImage[]
   /** Starting SKU prefix and price for newly generated variants. */
-  defaults: { skuBase: string; price: string }
+  defaults: { skuBase: string; price: string; costPrice?: string }
 }) {
   const [valueInputs, setValueInputs] = useState<Record<number, string>>({})
   const [bulkPrice, setBulkPrice] = useState("")
@@ -401,6 +406,7 @@ export default function ProductVariantsEditor({
                     <th className="px-3 py-2 text-left font-medium">Variant</th>
                     <th className="px-3 py-2 text-left font-medium min-w-[10rem]">SKU</th>
                     <th className="px-3 py-2 text-left font-medium min-w-[7rem]">Price (Rs.)</th>
+                    <th className="px-3 py-2 text-left font-medium min-w-[7rem]" title="Leave blank to use the product's cost price">Cost (Rs.)</th>
                     <th className="px-3 py-2 text-left font-medium min-w-[6rem]">Stock</th>
                     <th className="px-3 py-2 text-left font-medium min-w-[14rem]">Images</th>
                     <th className="px-3 py-2 text-center font-medium">Active</th>
@@ -413,6 +419,7 @@ export default function ProductVariantsEditor({
                       <td className="px-3 py-2 font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">{combinationLabel(options, r.options)}</td>
                       <td className="px-3 py-2"><input value={r.sku} onChange={(e) => updateRow(i, { sku: e.target.value })} className={cellInputCls} /></td>
                       <td className="px-3 py-2"><input type="number" step="0.01" min="0" value={r.price} onChange={(e) => updateRow(i, { price: e.target.value })} className={cellInputCls} /></td>
+                      <td className="px-3 py-2"><input type="number" step="0.01" min="0" value={r.costPrice} placeholder={defaults.costPrice || "Product's"} onChange={(e) => updateRow(i, { costPrice: e.target.value })} className={cellInputCls} /></td>
                       <td className="px-3 py-2"><input type="number" step="1" min="0" value={r.inventoryQuantity} onChange={(e) => updateRow(i, { inventoryQuantity: e.target.value })} className={cellInputCls} /></td>
                       <td className="px-3 py-2">
                         <div className="flex flex-wrap items-center gap-1.5">

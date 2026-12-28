@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, useMemo } from "react"
+import { useEffect, useRef, useState, useMemo } from "react"
 import { useSearchParams } from "next/navigation"
 import { Search } from "lucide-react"
 import { getCartSessionId } from "@/lib/utils"
@@ -124,6 +124,18 @@ export default function ProductsPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Search as you type (from the first letter): the list reloads shortly after typing stops.
+  const searchTyped = useRef(false)
+  const lastLoadedSearch = useRef<string | null>(null)
+  const loadSeq = useRef(0)
+  useEffect(() => {
+    if (!searchTyped.current) { searchTyped.current = true; return } // the first value is loaded above
+    if (search === lastLoadedSearch.current) return
+    const t = setTimeout(() => loadProducts(), 250)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search])
+
   // Filters (category, price, stock, rating) apply instantly on the loaded catalogue; only the search text goes to the server.
   const loadProducts = (_unused?: undefined, overrideSearch?: string) => {
     setLoading(true)
@@ -132,9 +144,12 @@ export default function ProductsPageInner() {
     if (s) params.set("q", s)
     params.set("limit", "2000") // whole catalogue — the list reveals it as you scroll
 
+    lastLoadedSearch.current = s
+    const seq = ++loadSeq.current
     fetch(`/api/products?${params.toString()}`)
       .then((res) => res.json())
       .then((data) => {
+        if (seq !== loadSeq.current) return // a newer search has started; ignore this older answer
         setProducts(data.products || [])
         setLoading(false)
       })

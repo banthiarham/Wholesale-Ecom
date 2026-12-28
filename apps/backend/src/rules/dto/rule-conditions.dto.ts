@@ -82,6 +82,19 @@ export class BogoConditionsDto {
 /** BUY_X_AND_Y_FREE conditions — same as BOGO */
 export class BuyXAndYFreeConditionsDto extends BogoConditionsDto {}
 
+/** CART_VALUE_FREE_PRODUCT conditions: the cart value (before discounts and GST) that earns the free product. */
+export class CartValueFreeProductConditionsDto {
+  @ApiProperty({ description: 'Cart value (₹, before discounts and GST) at or above which the free product is added' })
+  @IsNumber()
+  @Min(1)
+  minCartValue: number;
+
+  @ApiPropertyOptional({ description: 'Role names this rule is limited to (empty: everyone)' })
+  @IsOptional()
+  @IsArray()
+  roleIds?: string[];
+}
+
 /** SHIPPING_RULE conditions */
 export class ShippingConditionsDto {
   @ApiPropertyOptional({ description: 'Shipping region' })

@@ -75,6 +75,15 @@ export class RolesController {
     return { permissions };
   }
 
+  @Get(':id/users')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Users in a role with orders, spend and loyalty points (Admin only)' })
+  async usersInRole(@Param('id') id: string) {
+    return this.service.usersInRole(id);
+  }
+
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')

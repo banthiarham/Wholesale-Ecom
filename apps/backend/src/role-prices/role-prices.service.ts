@@ -63,6 +63,8 @@ export class RolePricesService {
         price: dto.price,
         minQty: dto.minQty ?? 1,
         isActive: dto.isActive ?? true,
+        // Typed by the admin: an own price, so a later margin reprice (e.g. saving the product) keeps it.
+        priceManual: true,
       },
       include: {
         product: { select: { id: true, title: true, handle: true } },
@@ -96,6 +98,8 @@ export class RolePricesService {
       where: { id },
       data: {
         ...(dto.price !== undefined && { price: dto.price }),
+        // A changed price is now the admin's own price: margin repricing must not overwrite it.
+        ...(dto.price !== undefined && Number(dto.price) !== Number(existing.price) && { priceManual: true }),
         ...(dto.minQty !== undefined && { minQty: dto.minQty }),
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       },
@@ -149,6 +153,7 @@ export class RolePricesService {
               price: entry.price,
               minQty: entry.minQty ?? 1,
               isActive: entry.isActive ?? true,
+              priceManual: true,
             })),
           });
         }
@@ -178,6 +183,7 @@ export class RolePricesService {
         update: {
           price: entry.price,
           isActive: true,
+          priceManual: true,
         },
         create: {
           productId: dto.productId,
@@ -185,6 +191,7 @@ export class RolePricesService {
           price: entry.price,
           minQty,
           isActive: true,
+          priceManual: true,
         },
         include: {
           role: { select: { id: true, name: true, label: true, color: true } },

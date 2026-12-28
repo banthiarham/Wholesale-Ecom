@@ -2,9 +2,10 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PricingService } from '../pricing/pricing.service';
 import { RulesEnforcementService } from '../rules/rules-enforcement.service';
-import { RulesEngineService, CartItemContext, computeRuleAdjustments } from '../rules/rules-engine.service';
+import { RulesEngineService, CartItemContext, computeRuleAdjustments, freeUnitsFor } from '../rules/rules-engine.service';
 import { SettingsService } from '../settings/settings.service';
 import { LIVE_VARIANTS_WHERE, variantLabel } from '../products/variant-sync';
+import { isRewardLine } from '../loyalty/loyalty-milestones.service';
 
 const CART_ITEMS_INCLUDE = {
   include: {
@@ -17,6 +18,8 @@ const CART_ITEMS_INCLUDE = {
         thumbnail: true,
         moq: true,
         inventoryQuantity: true,
+        reservedQuantity: true,
+        manageInventory: true,
         unitPrice: true,
         compareAtPrice: true,
         categoryId: true,
@@ -98,6 +101,11 @@ export class CartService {
    */
   private decorateVariantItems(cart: any) {
     for (const item of cart?.items || []) {
+      // Units free to sell right now for this line (null = stock not tracked), for "order what's here, back-order the rest".
+      const src = item.variant || item.product;
+      item.availableQuantity = !item.product || !item.product.manageInventory || !src
+        ? null
+        : Math.max(0, (src.inventoryQuantity ?? 0) - (src.reservedQuantity ?? 0));
       const v = item.variant;
       if (!v || !item.product) continue;
       const label = variantLabel(v.options, item.product.variantOptions);
@@ -189,10 +197,9 @@ export class CartService {
       // Check how many times this BOGO rule applies
       // (e.g., if buyQuantity is 3 and user has 6, they get 2 free)
       // Units of the buy product across all its cart lines (one line per variant).
-      const boughtQty = this.boughtQuantity(cartItems, bogo.buyProductId);
-      if (boughtQty === 0) continue;
-
-      const applicableFreeQty = Math.floor(boughtQty / bogo.buyQuantity) * (bogo.freeQuantity || 1);
+      // Buy X get Y counts sets of the buy product; a cart-value gift gives its quantity once.
+      const applicableFreeQty = freeUnitsFor(bogo, cartItems);
+      if (applicableFreeQty === 0) continue;
 
       // Check how many of this free product are already in the cart as BOGO items
       const existingBogoItem = currentItems.find(
@@ -254,6 +261,8 @@ export class CartService {
                 buyQuantity: bogo.buyQuantity,
                 freeProductId: bogo.freeProductId,
                 freeQuantity: bogo.freeQuantity || 1,
+                // Cart-value gift: the cart line says why it is free ("on orders over ₹X").
+                ...(bogo.kind === 'CART_VALUE' ? { offerKind: 'CART_VALUE', minCartValue: bogo.minCartValue } : {}),
               },
             },
           });
@@ -343,10 +352,10 @@ export class CartService {
     cartId: string,
   ) {
     if (!userId) {
-      // For guest carts, remove all BOGO items since we can't evaluate rules
-      await this.prisma.cartItem.deleteMany({
-        where: { cartId, metadata: { path: ['bogo'], equals: true } },
-      }).catch(() => null);
+      // For guest carts, remove all BOGO items since we can't evaluate rules (loyalty rewards are not offer items).
+      const free = await this.prisma.cartItem.findMany({ where: { cartId, metadata: { path: ['bogo'], equals: true } }, select: { id: true, metadata: true } });
+      const ids = free.filter((f) => !isRewardLine(f.metadata)).map((f) => f.id);
+      if (ids.length) await this.prisma.cartItem.deleteMany({ where: { id: { in: ids } } }).catch(() => null);
       return;
     }
 
@@ -362,17 +371,17 @@ export class CartService {
       where: { cartId },
     });
 
+    // Loyalty-reward lines are free too, but they don't depend on any offer: leave them alone.
     const bogoItems = currentItems.filter(
-      (item) => (item.metadata as any)?.bogo === true,
+      (item) => (item.metadata as any)?.bogo === true && !isRewardLine(item.metadata),
     );
 
     // Free units each offer currently earns, per (offer, free product).
     const allowance = new Map<string, number>();
     for (const bogo of result.bogo || []) {
-      const boughtQty = this.boughtQuantity(cartItems, bogo.buyProductId);
-      if (boughtQty === 0) continue;
+      const qty = freeUnitsFor(bogo, cartItems);
+      if (qty === 0) continue;
       const key = `${bogo.ruleName}|${bogo.freeProductId}`;
-      const qty = Math.floor(boughtQty / bogo.buyQuantity) * (bogo.freeQuantity || 1);
       allowance.set(key, Math.max(allowance.get(key) || 0, qty));
     }
 
@@ -529,6 +538,8 @@ export class CartService {
     });
 
     if (!item) throw new BadRequestException('Cart item not found');
+    if (isRewardLine(item.metadata))
+      throw new BadRequestException('A loyalty reward has a fixed quantity. Remove it if you do not want it now; you can add it again from Loyalty.');
     if ((item.metadata as any)?.bogo === true)
       throw new BadRequestException('Free items follow the offer and cannot be edited');
     const moq = (await this.pricingService.getRoleMoq(item.productId, userId || item.cart.userId || undefined)) ?? item.product.moq;
@@ -817,7 +828,7 @@ export class CartService {
     let couponDiscount = 0;
     let couponApplied: string | null = null;
     if (couponCode) {
-      const couponResult = await this.pricingService.applyCoupon(couponCode, subtotal);
+      const couponResult = await this.pricingService.applyCoupon(couponCode, subtotal, { userId, items: this.couponItems(cart) });
       if (couponResult.valid) {
         couponDiscount = couponResult.discountAmount;
         couponApplied = couponCode.toUpperCase();
@@ -908,12 +919,19 @@ export class CartService {
     };
   }
 
-  async validateCoupon(cart: any, couponCode: string) {
+  async validateCoupon(cart: any, couponCode: string, userId?: string) {
     const subtotal = cart.items.reduce(
       (sum: number, item: any) =>
         sum + Number(item.unitPrice) * item.quantity,
       0,
     );
-    return this.pricingService.applyCoupon(couponCode, subtotal);
+    return this.pricingService.applyCoupon(couponCode, subtotal, { userId, items: this.couponItems(cart) });
+  }
+
+  /** Cart lines a product coupon can apply to (free offer items left out). */
+  private couponItems(cart: any) {
+    return (cart.items || [])
+      .filter((i: any) => (i.metadata as any)?.bogo !== true)
+      .map((i: any) => ({ productId: i.productId, variantId: i.variantId ?? null, quantity: i.quantity, unitPrice: Number(i.unitPrice) }));
   }
 }

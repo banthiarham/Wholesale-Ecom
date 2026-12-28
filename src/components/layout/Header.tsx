@@ -1,6 +1,7 @@
 "use client"
 
 import Link from "next/link"
+import SearchSuggestions from "./SearchSuggestions"
 import { usePathname } from "next/navigation"
 import {
   ShoppingCart,
@@ -28,6 +29,8 @@ import {
   PackageOpen,
   Wallet,
   BookOpen,
+  Gift,
+  ClipboardList,
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "@/lib/i18n/LanguageProvider"
@@ -43,6 +46,10 @@ export default function Header() {
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [cartCount, setCartCount] = useState(0)
   const [searchQuery, setSearchQuery] = useState("")
+  // Live suggestions under the search box ("desktop" or "mobile" box, or none).
+  const [suggestOpen, setSuggestOpen] = useState<"desktop" | "mobile" | null>(null)
+  const desktopSearchRef = useRef<HTMLInputElement>(null)
+  const mobileSearchRef = useRef<HTMLInputElement>(null)
   const userMenuRef = useRef<HTMLDivElement>(null)
   const { locale, setLocale, t } = useTranslation()
   const pathname = usePathname()
@@ -91,8 +98,9 @@ export default function Header() {
 
   const toggleLang = () => setLocale(locale === "en" ? "hi" : "en")
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSearch = (e?: React.FormEvent) => {
+    e?.preventDefault()
+    setSuggestOpen(null)
     if (searchQuery.trim()) {
       window.location.href = `/products?search=${encodeURIComponent(searchQuery.trim())}`
     }
@@ -135,7 +143,7 @@ export default function Header() {
     for (let i = 0; i < segments.length; i++) {
       currentPath += `/${segments[i]}`
       const isId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segments[i])
-      const label = isId ? `#${segments[i].slice(0, 8).toUpperCase()}` : labelMap[segments[i]] || segments[i].replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+      const label = isId ? (segments[i - 1] === "orders" ? "Order" : `#${segments[i].slice(0, 8).toUpperCase()}`) : labelMap[segments[i]] || segments[i].replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
       items.push({ href: currentPath, label, icon: null as any })
     }
     return items
@@ -149,6 +157,8 @@ export default function Header() {
     { href: "/rfqs", label: t("nav.rfqs"), icon: FileText },
     { href: "/bulk-orders", label: "Bulk Orders", icon: PackageOpen },
   ]
+  // Loyalty sits last in the main menu (it used to be in the profile menu); only signed-in buyers have points.
+  const loyaltyLinks = user ? [{ href: "/loyalty", label: t("nav.loyalty"), icon: Gift }] : []
 
   // The account's underlying legacy role enum (always BUYER/VENDOR/DISTRIBUTOR/ADMIN,
   // regardless of which custom dynamic role/tier — e.g. "Wholesaler", "Premium Buyer" —
@@ -165,13 +175,13 @@ export default function Header() {
           : []),
         { href: "/orders", label: t("nav.orders"), icon: ShoppingBag, permission: "read:orders" },
         { href: "/bulk-orders", label: "My Bulk Requests", icon: PackageOpen },
+        { href: "/back-orders", label: "Back Orders", icon: ClipboardList },
         { href: "/wishlist", label: "Wishlist", icon: Heart },
         { href: "/account/profile", label: "My Profile", icon: User },
         { href: "/account/role-request", label: "Role & Access", icon: Shield },
         { href: "/account/addresses", label: "Addresses", icon: MapPin },
         { href: "/account/returns", label: "Returns", icon: RotateCcw },
         { href: "/account/reviews", label: "My Reviews", icon: Star },
-        { href: "/loyalty", label: t("nav.loyalty"), icon: Heart },
         { href: "/wallet", label: "Wallet", icon: Wallet },
         { href: "/account/ledger", label: "Ledger", icon: BookOpen },
         { href: "/notifications", label: t("nav.notifications"), icon: Bell },
@@ -211,12 +221,19 @@ export default function Header() {
             {/* Search — always visible, Flipkart's signature centerpiece */}
             <form onSubmit={handleSearch} className="flex-1 max-w-2xl relative hidden sm:block">
               <input
+                ref={desktopSearchRef}
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => { setSearchQuery(e.target.value); setSuggestOpen("desktop") }}
+                onFocus={() => setSuggestOpen("desktop")}
+                onBlur={() => setSuggestOpen(null)}
+                autoComplete="off"
+                role="combobox"
+                aria-expanded={suggestOpen === "desktop"}
                 placeholder="Search for products, categories, vendors..."
                 className="w-full pl-4 pr-11 py-2.5 rounded-md border-0 bg-white text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-400 shadow-sm"
               />
+              <SearchSuggestions query={searchQuery} open={suggestOpen === "desktop"} onClose={() => setSuggestOpen(null)} onSearchAll={() => handleSearch()} inputRef={desktopSearchRef} />
               <button
                 type="submit"
                 aria-label="Search"
@@ -334,12 +351,17 @@ export default function Header() {
           {/* Mobile search — full-width row under the top bar */}
           <form onSubmit={handleSearch} className="sm:hidden pb-2.5 relative">
             <input
+              ref={mobileSearchRef}
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => { setSearchQuery(e.target.value); setSuggestOpen("mobile") }}
+              onFocus={() => setSuggestOpen("mobile")}
+              onBlur={() => setSuggestOpen(null)}
+              autoComplete="off"
               placeholder="Search for products..."
               className="w-full pl-4 pr-11 py-2.5 rounded-md border-0 bg-white text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-400 shadow-sm"
             />
+            <SearchSuggestions query={searchQuery} open={suggestOpen === "mobile"} onClose={() => setSuggestOpen(null)} onSearchAll={() => handleSearch()} inputRef={mobileSearchRef} />
             <button type="submit" aria-label="Search" className="absolute right-3 top-1/2 -translate-y-1/2 -mt-[5px] text-primary-700">
               <Search size={18} />
             </button>
@@ -351,7 +373,7 @@ export default function Header() {
       <div className="hidden lg:block bg-white border-b border-gray-100">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <nav className="flex items-center gap-0.5">
-            {[...navLinks, ...userLinks.slice(0, 2).filter((l) => !navLinks.some((n) => n.href === l.href))].map((link) => (
+            {[...navLinks, ...userLinks.slice(0, 2).filter((l) => !navLinks.some((n) => n.href === l.href)), ...loyaltyLinks].map((link) => (
               <Link
                 key={link.href}
                 href={link.href}
@@ -375,7 +397,7 @@ export default function Header() {
       {mobileMenu && (
         <div className="lg:hidden border-t border-gray-100 bg-white">
           <div className="max-w-7xl mx-auto px-4 py-4 space-y-1">
-            {navLinks.map((link) => (
+            {[...navLinks, ...loyaltyLinks].map((link) => (
               <Link
                 key={link.href}
                 href={link.href}

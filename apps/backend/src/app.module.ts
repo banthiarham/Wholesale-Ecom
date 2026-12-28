@@ -31,6 +31,7 @@ import { RulesModule } from './rules/rules.module';
 import { BannersModule } from './banners/banners.module';
 import { HomeSectionsModule } from './home-sections/home-sections.module';
 import { BulkOrdersModule } from './bulk-orders/bulk-orders.module';
+import { BackOrdersModule } from './back-orders/back-orders.module';
 import { PackagesModule } from './packages/packages.module';
 import { WalletModule } from './wallet/wallet.module';
 import { LedgerModule } from './ledger/ledger.module';
@@ -73,6 +74,7 @@ import { RmaTicketsModule } from './rma-tickets/rma-tickets.module';
     BannersModule,
     HomeSectionsModule,
     BulkOrdersModule,
+    BackOrdersModule,
     PackagesModule,
     WalletModule,
     LedgerModule,

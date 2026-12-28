@@ -77,6 +77,13 @@ interface SettingsState {
   invoiceBankGatewayId: string
   invoiceDeliveryTerms: string
   invoiceLogoUrl: string
+  businessAddress: string
+  businessGstin: string
+  businessPan: string
+  invoiceJurisdiction: string
+  invoiceBusinessName: string
+  invoicePhone: string
+  invoiceEmail: string
 }
 
 const DEFAULT_SETTINGS: SettingsState = {
@@ -105,6 +112,13 @@ const DEFAULT_SETTINGS: SettingsState = {
   invoiceBankGatewayId: "",
   invoiceDeliveryTerms: "",
   invoiceLogoUrl: "",
+  businessAddress: "",
+  businessGstin: "",
+  businessPan: "",
+  invoiceJurisdiction: "",
+  invoiceBusinessName: "",
+  invoicePhone: "",
+  invoiceEmail: "",
 }
 
 export default function AdminSettingsPage() {
@@ -166,6 +180,13 @@ export default function AdminSettingsPage() {
             invoiceBankGatewayId: s.invoiceBankGatewayId ?? "",
             invoiceDeliveryTerms: s.invoiceDeliveryTerms ?? "",
             invoiceLogoUrl: s.invoiceLogoUrl ?? "",
+            businessAddress: s.businessAddress ?? "",
+            businessGstin: s.businessGstin ?? "",
+            businessPan: s.businessPan ?? "",
+            invoiceJurisdiction: s.invoiceJurisdiction ?? "",
+            invoiceBusinessName: s.invoiceBusinessName ?? "",
+            invoicePhone: s.invoicePhone ?? "",
+            invoiceEmail: s.invoiceEmail ?? "",
           })
         }
       })
@@ -218,6 +239,13 @@ export default function AdminSettingsPage() {
         invoiceBankGatewayId: settings.invoiceBankGatewayId,
         invoiceDeliveryTerms: settings.invoiceDeliveryTerms,
         invoiceLogoUrl: settings.invoiceLogoUrl,
+        businessAddress: settings.businessAddress.trim(),
+        businessGstin: settings.businessGstin.trim(),
+        businessPan: settings.businessPan.trim(),
+        invoiceJurisdiction: settings.invoiceJurisdiction.trim(),
+        invoiceBusinessName: settings.invoiceBusinessName.trim(),
+        invoicePhone: settings.invoicePhone.trim(),
+        invoiceEmail: settings.invoiceEmail.trim(),
       }
       const res = await fetch("/api/settings", {
         method: "PUT",
@@ -673,6 +701,42 @@ export default function AdminSettingsPage() {
                   <Upload size={14} /> {settings.invoiceLogoUrl ? "Replace logo" : "Upload logo"}
                 </button>
               </div>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">These details are printed on every invoice. The invoice layout stays the same; only the text in it comes from here.</p>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoiceBusinessName" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Business name</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed in bold at the top of every invoice and next to the signature. Leave empty to use the site name.</p>
+              <input id="invoiceBusinessName" type="text" maxLength={150} placeholder={settings.siteName || "Site name"} value={settings.invoiceBusinessName} onChange={(e) => update("invoiceBusinessName", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoicePhone" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Phone</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed as "M :" under the business address. Leave empty to use the contact phone.</p>
+              <input id="invoicePhone" type="text" maxLength={60} placeholder={settings.contactPhone || "Contact phone"} value={settings.invoicePhone} onChange={(e) => update("invoicePhone", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoiceEmail" className="block text-sm font-medium text-gray-700 dark:text-gray-300">E-mail</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed as "E-Mail :" in the seller details. Leave empty to use the contact e-mail.</p>
+              <input id="invoiceEmail" type="text" maxLength={120} placeholder={settings.contactEmail || "Contact e-mail"} value={settings.invoiceEmail} onChange={(e) => update("invoiceEmail", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="businessAddress" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Business address</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed under your business name at the top of every invoice.</p>
+              <textarea id="businessAddress" rows={2} maxLength={300} value={settings.businessAddress} onChange={(e) => update("businessAddress", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="businessGstin" className="block text-sm font-medium text-gray-700 dark:text-gray-300">GSTIN/UIN</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Your GST number, e.g. 08ABVFA3902H1ZA. Its first two digits are the state code printed on the invoice.</p>
+              <input id="businessGstin" type="text" maxLength={15} value={settings.businessGstin} onChange={(e) => update("businessGstin", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="businessPan" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Company's PAN</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed at the bottom left of every invoice.</p>
+              <input id="businessPan" type="text" maxLength={10} value={settings.businessPan} onChange={(e) => update("businessPan", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
+            </div>
+            <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
+              <label htmlFor="invoiceJurisdiction" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Jurisdiction</label>
+              <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">Printed under the invoice, e.g. &quot;SUBJECT TO JAIPUR JURISDICTION&quot;.</p>
+              <input id="invoiceJurisdiction" type="text" maxLength={120} value={settings.invoiceJurisdiction} onChange={(e) => update("invoiceJurisdiction", e.target.value)} className="mt-3 w-full px-3 py-2 border border-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg text-sm" />
             </div>
             <div className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
               <label htmlFor="invoiceDeliveryTerms" className="block text-sm font-medium text-gray-700 dark:text-gray-300">

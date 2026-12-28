@@ -8,8 +8,9 @@ import { AdminCreateOrderDto, AdminUpdateOrderDto, AdminOrderItemDto } from './d
 import { EmailService } from '../notifications/email.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { LoyaltyEarningService } from '../loyalty/loyalty-earning.service';
+import { isRewardLine } from '../loyalty/loyalty-milestones.service';
 import { RulesEnforcementService } from '../rules/rules-enforcement.service';
-import { CartItemContext, RuleEvaluationResult, RulesEngineService, computeRuleAdjustments } from '../rules/rules-engine.service';
+import { CartItemContext, RuleEvaluationResult, RulesEngineService, computeRuleAdjustments, freeUnitsFor } from '../rules/rules-engine.service';
 import { SettingsService } from '../settings/settings.service';
 import { PaymentReceiptsService } from './payment-receipts.service';
 import { OrderStatus, PaymentStatus, DeliveryStatus, RefundStatus } from '@prisma/client';
@@ -31,6 +32,9 @@ const DELIVERY_STATUS_MESSAGES: Partial<Record<DeliveryStatus, { title: string; 
   RETURNED: { title: 'Order returned', message: (n) => `Your order #${n} has been marked as returned.` },
 };
 
+/** Rupees to 2 decimals. */
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -50,32 +54,33 @@ export class OrdersService {
 
   /**
    * Turns a rule-engine evaluation + pre-computed discounts into the persisted amount
-   * breakdown. `subtotal` must be the raw pre-discount item sum (matches the checkout
-   * page's own `ruleTaxTotal`/`finalTotal` math so what buyers see pre-payment is what
-   * gets charged). Rule-based product/cart/quantity discounts, extra charges, and
-   * wallet/loyalty redemption are intentionally NOT folded in here — they stay
-   * checkout-preview-only, unchanged from current behavior.
+   * breakdown. `subtotal` is the pre-discount item sum. Discounts come off before GST: every
+   * tax base is scaled down by the share of the subtotal that was discounted, so GST is charged
+   * on the discounted (taxable) value. The checkout page does the same sum for its preview.
    */
   private async computeAmountBreakdown(subtotal: number, discountAmount: number, ruleResult: RuleEvaluationResult, extraCharges = 0) {
     // Split into CGST/SGST/IGST per matched rule (see RulesEngineService.evaluateTaxRule) —
     // cgst+sgst+igst always equals the same total the old flat `taxRate`-based sum produced,
     // GST is never charged twice on top of its own components.
-    const cgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.cgstRate) / 100, 0);
-    const sgstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.sgstRate) / 100, 0);
-    const igstAmount = ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * tax.igstRate) / 100, 0);
-    const taxAmount = cgstAmount + sgstAmount + igstAmount;
+    const taxableAmount = round2(Math.max(0, subtotal - discountAmount));
+    const share = subtotal > 0 ? taxableAmount / subtotal : 0;
+    const cgstAmount = round2(ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * share * tax.cgstRate) / 100, 0));
+    const sgstAmount = round2(ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * share * tax.sgstRate) / 100, 0));
+    const igstAmount = round2(ruleResult.taxes.reduce((sum, tax) => sum + ((tax.base ?? subtotal) * share * tax.igstRate) / 100, 0));
+    const taxAmount = round2(cgstAmount + sgstAmount + igstAmount);
     // Rule extra charges have no column of their own; they are billed with shipping (and listed in the order notes).
     const shippingAmount = (ruleResult.shipping?.cost ?? 0) + extraCharges;
 
-    const rawTotal = Math.max(0, subtotal - discountAmount) + taxAmount + shippingAmount;
+    const rawTotal = round2(taxableAmount + taxAmount + shippingAmount);
 
     const settings = await this.settingsService.findAll();
     const roundOffEnabled = settings.roundOffEnabled === 'true';
     const roundedTotal = roundOffEnabled ? Math.round(rawTotal) : rawTotal;
-    const roundOffAmount = roundedTotal - rawTotal;
+    const roundOffAmount = round2(roundedTotal - rawTotal);
 
     return {
       subtotal,
+      taxableAmount,
       taxAmount,
       cgstAmount,
       sgstAmount,
@@ -220,13 +225,12 @@ export class OrdersService {
     // was last updated must not ship free goods.
     const freeAllowance = new Map<string, number>();
     for (const b of ruleResult.bogo || []) {
-      const bought = cartItemsContext.filter((i) => i.productId === b.buyProductId).reduce((sum, i) => sum + i.quantity, 0);
       const key = `${b.ruleName}|${b.freeProductId}`;
-      freeAllowance.set(key, Math.max(freeAllowance.get(key) || 0, Math.floor(bought / b.buyQuantity) * (b.freeQuantity || 1)));
+      freeAllowance.set(key, Math.max(freeAllowance.get(key) || 0, freeUnitsFor(b, cartItemsContext)));
     }
     for (let i = orderItemsData.length - 1; i >= 0; i--) {
       const meta = (orderItemsData[i].metadata || {}) as any;
-      if (meta.bogo !== true) continue;
+      if (meta.bogo !== true || isRewardLine(meta)) continue; // loyalty rewards are checked below
       const key = `${meta.bogoRuleName}|${orderItemsData[i].productId}`;
       const left = freeAllowance.get(key) || 0;
       const qty = Math.min(orderItemsData[i].quantity, left);
@@ -235,31 +239,46 @@ export class OrdersService {
       else orderItemsData[i] = { ...orderItemsData[i], quantity: qty, totalPrice: Number(orderItemsData[i].unitPrice) * qty };
     }
 
+    // Free-product loyalty rewards: each line must match an unused reward of this customer, exactly as
+    // it was claimed (product, variant, quantity, ₹0). A stale line is taken out of the cart so a retry works.
+    const rewardClaimIds: string[] = [];
+    for (const item of cart.items) {
+      if (!isRewardLine(item.metadata)) continue;
+      const claimId = (item.metadata as any).claimId as string;
+      const claim = claimId ? await this.prisma.loyaltyRewardClaim.findUnique({ where: { id: claimId } }) : null;
+      const valid = claim && claim.userId === userId && !claim.orderId && claim.productId === item.productId
+        && (claim.variantId || null) === (item.variantId || null) && (claim.quantity ?? 1) === item.quantity
+        && Number(item.unitPrice) === 0 && !rewardClaimIds.includes(claimId);
+      if (valid && (item.product as any)?.status !== 'PUBLISHED') {
+        // Taken off sale: the reward stays unused, so it can be added again once the product is back.
+        await this.prisma.cartItem.delete({ where: { id: item.id } }).catch(() => undefined);
+        throw new BadRequestException(`${item.product?.title || 'A free reward product'} is not available right now, so its free reward was taken out of your cart. It is still yours: add it again from Loyalty once the product is back.`);
+      }
+      if (!valid) {
+        await this.prisma.cartItem.delete({ where: { id: item.id } }).catch(() => undefined);
+        throw new BadRequestException(claim?.orderId
+          ? 'A free reward in your cart has already been used in another order, so it was removed. Please review your cart.'
+          : 'A free reward in your cart is no longer valid, so it was removed. Please review your cart.');
+      }
+      rewardClaimIds.push(claimId);
+    }
+
     // Apply coupon discount if provided
     let couponDiscount = 0;
     let appliedCoupon: any = null;
     if (data.couponCode) {
-      const coupon = await this.prisma.coupon.findFirst({
-        where: { code: data.couponCode.toUpperCase(), isActive: true },
+      // Same check as the cart and checkout pages: personal coupons only for their owner, product
+      // coupons only on the matching product lines.
+      const result = await this.pricingService.applyCoupon(data.couponCode, totalAmount, {
+        userId,
+        items: orderItemsData
+          .filter((i: any) => (i.metadata as any)?.bogo !== true)
+          .map((i: any) => ({ productId: i.productId, variantId: i.variantId ?? null, quantity: i.quantity, unitPrice: Number(i.unitPrice) })),
       });
-      if (coupon) {
-        const now = new Date();
-        const isValid =
-          (!coupon.startDate || new Date(coupon.startDate) <= now) &&
-          (!coupon.endDate || new Date(coupon.endDate) >= now) &&
-          (!coupon.maxUses || coupon.usedCount < coupon.maxUses) &&
-          (!coupon.minOrderValue || totalAmount >= Number(coupon.minOrderValue));
-
-        if (isValid) {
-          if (coupon.type === 'PERCENTAGE') {
-            couponDiscount = totalAmount * (Number(coupon.value) / 100);
-          } else {
-            couponDiscount = Number(coupon.value);
-          }
-          couponDiscount = Math.min(couponDiscount, totalAmount);
-          appliedCoupon = coupon;
-        }
-      }
+      // A coupon only works when its conditions are met: refuse the order rather than charge more than shown.
+      if (!result.valid) throw new BadRequestException(`Coupon ${data.couponCode.trim().toUpperCase()}: ${result.message}`);
+      couponDiscount = Math.min(result.discountAmount, totalAmount);
+      appliedCoupon = result.coupon;
     }
 
     totalAmount = Math.max(0, totalAmount - couponDiscount);
@@ -305,20 +324,22 @@ export class OrdersService {
       data.notes,
       appliedBankOffer ? `Bank offer applied: ${appliedBankOffer.name} (-₹${bankOfferDiscount.toFixed(2)})` : null,
       ruleDiscount > 0 ? `Offers applied: ${offerNames.join(', ')} (-₹${ruleDiscount.toFixed(2)})` : null,
+      appliedCoupon ? `Coupon ${appliedCoupon.code} applied (-₹${couponDiscount.toFixed(2)})` : null,
       ruleAdjustments.extraCharges > 0 ? `Extra charges: ${ruleResult.extraCharges.map((e) => `${e.chargeLabel} ₹${e.chargeAmount.toFixed(2)}`).join(', ')} (included in shipping)` : null,
     ].filter(Boolean).join(' | ') || undefined;
 
     const breakdown = await this.computeAmountBreakdown(subtotal, couponDiscount + bankOfferDiscount + ruleDiscount, ruleResult, ruleAdjustments.extraCharges);
+    let orderNotes = combinedNotes;
 
     // Loyalty wallet credit (earned cashback / redeemed points) the customer chose to spend: never more than
-    // they hold, and never more than the order costs. It is shown as part of the order's discount.
+    // they hold, and never more than the order costs. It is a payment (walletAmount), not a discount, so GST is unchanged.
     let loyaltyCreditUsed = 0;
     if (data.loyaltyCredit && data.loyaltyCredit > 0) {
       const acct = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
       loyaltyCreditUsed = Math.max(0, Math.min(Math.round(data.loyaltyCredit * 100) / 100, Number(acct?.walletBalance ?? 0), Number(breakdown.totalAmount)));
       if (loyaltyCreditUsed > 0) {
-        breakdown.discountAmount += loyaltyCreditUsed;
         breakdown.totalAmount = Math.round((Number(breakdown.totalAmount) - loyaltyCreditUsed) * 100) / 100;
+        orderNotes = [combinedNotes, `Paid ₹${loyaltyCreditUsed.toFixed(2)} from wallet money`].filter(Boolean).join(' | ');
       }
     }
 
@@ -343,11 +364,14 @@ export class OrdersService {
         igstAmount: breakdown.igstAmount,
         shippingAmount: breakdown.shippingAmount,
         discountAmount: breakdown.discountAmount,
+        couponId: appliedCoupon?.id,
         roundOffAmount: breakdown.roundOffAmount,
+        taxableAmount: breakdown.taxableAmount,
+        walletAmount: loyaltyCreditUsed,
         currency: 'INR',
         shippingAddress: data.shippingAddress,
         billingAddress: data.billingAddress || data.shippingAddress,
-        notes: combinedNotes,
+        notes: orderNotes,
         items: { create: orderItemsData },
       },
       include: {
@@ -356,19 +380,53 @@ export class OrdersService {
       },
     });
 
+    // From here each step is guarded against a parallel order; if one fails, the steps before it are
+    // undone and the order is removed, so nothing is half-used.
+    const undo: (() => Promise<unknown>)[] = [];
+    const rollback = async (message: string): Promise<never> => {
+      for (const step of undo.reverse()) await step().catch(() => undefined);
+      await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
+      throw new BadRequestException(message);
+    };
+
+    // Free-product rewards are used up by this order — for good, even if it is later cancelled or returned.
+    for (const claimId of rewardClaimIds) {
+      const used = await this.prisma.loyaltyRewardClaim.updateMany({ where: { id: claimId, userId, orderId: null }, data: { orderId: order.id, usedAt: new Date() } });
+      if (used.count === 0) await rollback('A free reward in your cart has already been used in another order. Please review your cart.');
+      undo.push(() => this.prisma.loyaltyRewardClaim.update({ where: { id: claimId }, data: { orderId: null, usedAt: null } }));
+    }
+
+    // The coupon is used once per its limit (a loyalty coupon: once, by its owner only).
+    if (appliedCoupon) {
+      const took = await this.prisma.coupon.updateMany({
+        where: { id: appliedCoupon.id, isActive: true, ...(appliedCoupon.maxUses != null ? { usedCount: { lt: appliedCoupon.maxUses } } : {}) },
+        data: { usedCount: { increment: 1 } },
+      });
+      if (took.count === 0) await rollback(`Coupon ${appliedCoupon.code} has already been used.`);
+      undo.push(() => this.prisma.coupon.update({ where: { id: appliedCoupon.id }, data: { usedCount: { decrement: 1 } } }));
+    }
+
     // Take the loyalty credit off the customer's balance (guarded so two parallel orders can't both spend it).
     if (loyaltyCreditUsed > 0) {
       const taken = await this.prisma.loyaltyAccount.updateMany({
         where: { userId, walletBalance: { gte: loyaltyCreditUsed } },
         data: { walletBalance: { decrement: loyaltyCreditUsed } },
       });
-      if (taken.count === 0) {
-        await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
-        throw new BadRequestException('Your wallet credit is no longer available. Please try again.');
-      }
+      if (taken.count === 0) await rollback('Your wallet money is no longer available. Please try again.');
       const acct = await this.prisma.loyaltyAccount.findUnique({ where: { userId } });
-      await this.prisma.loyaltyTransaction.create({
+      const tx = await this.prisma.loyaltyTransaction.create({
         data: { accountId: acct!.id, type: 'CREDIT_USED', points: 0, amount: loyaltyCreditUsed, description: `Wallet credit used on order ${order.orderNumber.slice(0, 8).toUpperCase()} [order ${order.id}]` },
+      });
+      undo.push(async () => {
+        await this.prisma.loyaltyAccount.update({ where: { userId }, data: { walletBalance: { increment: loyaltyCreditUsed } } });
+        await this.prisma.loyaltyTransaction.delete({ where: { id: tx.id } });
+      });
+    }
+
+    // Nothing left to pay (wallet money / coupon covered it all): the order is paid as it stands.
+    if (Number(order.totalAmount) <= 0 && data.paymentMethod !== 'WALLET') {
+      await this.prisma.payment.create({
+        data: { orderId: order.id, provider: loyaltyCreditUsed > 0 ? 'LOYALTY_WALLET' : 'NO_PAYMENT_DUE', amount: 0, status: PaymentStatus.CAPTURED },
       });
     }
 
@@ -388,19 +446,10 @@ export class OrdersService {
           await tx.wallet.update({ where: { id: w.id }, data: { balance: newBalance } });
           await tx.payment.create({ data: { orderId: order.id, provider: 'WALLET', amount, status: PaymentStatus.CAPTURED } });
         });
-      } catch (err) {
+      } catch (err: any) {
         // Funds vanished between the check and the debit: don't leave an unpaid wallet order behind.
-        await this.prisma.order.delete({ where: { id: order.id } }).catch(() => undefined);
-        throw err;
+        await rollback(err?.message || 'Wallet payment failed. Please choose another payment method.');
       }
-    }
-
-    // Increment coupon usage if applied
-    if (appliedCoupon) {
-      await this.prisma.coupon.update({
-        where: { id: appliedCoupon.id },
-        data: { usedCount: { increment: 1 } },
-      });
     }
 
     await this.prisma.cartItem.deleteMany({ where: { cartId } });
@@ -515,6 +564,7 @@ export class OrdersService {
         shippingAmount: breakdown.shippingAmount,
         discountAmount: breakdown.discountAmount,
         roundOffAmount: breakdown.roundOffAmount,
+        taxableAmount: breakdown.taxableAmount,
         currency: 'INR',
         shippingAddress: data.shippingAddress || null,
         notes: data.notes || (errors.length > 0 ? `Bulk order. Skipped items: ${errors.join('; ')}` : 'Bulk order'),
@@ -571,7 +621,7 @@ export class OrdersService {
     const orders = await this.prisma.order.findMany({
       where,
       include: {
-        items: { include: { product: { select: { id: true, title: true, thumbnail: true } } } },
+        items: { include: { product: { select: { id: true, title: true, thumbnail: true, sku: true } } } },
         payment: { include: { refunds: { orderBy: { createdAt: 'desc' } } } },
         deliveryPartner: true,
         deliveryTracking: { include: { events: { orderBy: { occurredAt: 'desc' } } } },
@@ -580,6 +630,34 @@ export class OrdersService {
       orderBy: { createdAt: 'desc' },
     });
     return orders.map((o) => this.withVariantDetails(o));
+  }
+
+  /** Every order holding the product: its lines for that product (one per variant) plus the order's totals. */
+  async ordersContainingProduct(productId: string) {
+    const orders = await this.prisma.order.findMany({
+      where: { items: { some: { productId } } },
+      select: {
+        id: true, orderNumber: true, status: true, totalAmount: true, createdAt: true,
+        user: { select: { id: true, firstName: true, lastName: true, email: true, companyName: true } },
+        items: { where: { productId }, select: { quantity: true, unitPrice: true, totalPrice: true, metadata: true, variantId: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const rows = orders.map((o) => ({
+      ...o,
+      quantity: o.items.reduce((s, i) => s + i.quantity, 0),
+      productTotal: o.items.reduce((s, i) => s + Number(i.totalPrice), 0),
+      items: o.items.map((i) => ({ ...i, variantLabel: (i.metadata as any)?.variant?.label ?? null })),
+    }));
+    const active = rows.filter((r) => r.status !== 'CANCELLED' && r.status !== 'REFUNDED');
+    return {
+      orders: rows,
+      summary: {
+        orderCount: rows.length,
+        unitsSold: active.reduce((s, r) => s + r.quantity, 0),
+        revenue: Math.round(active.reduce((s, r) => s + r.productTotal, 0) * 100) / 100,
+      },
+    };
   }
 
   async findById(id: string, userId?: string) {
@@ -723,13 +801,16 @@ export class OrdersService {
       }
 
       const unitPrice = Math.round(item.unitPrice * 100) / 100;
+      const discountPercent = Math.round(Math.min(100, Math.max(0, item.discountPercent ?? 0)) * 100) / 100;
       rows.push({
         id: item.id,
         productId: product.id,
         variantId,
         quantity: item.quantity,
         unitPrice,
-        totalPrice: Math.round(unitPrice * item.quantity * 100) / 100,
+        discountPercent,
+        // Line amount before GST, after the line discount (the invoice's Amount column).
+        totalPrice: Math.round(unitPrice * item.quantity * (1 - discountPercent / 100) * 100) / 100,
         metadata,
       });
     }
@@ -737,22 +818,27 @@ export class OrdersService {
   }
 
   /**
-   * Amount breakdown for an admin-edited / admin-made order. GST follows `taxRates` (percent of the
-   * subtotal, split CGST / SGST / IGST). If the admin typed a grand total, the gap to the calculated
-   * total is stored as round off so the invoice still balances.
+   * Amount breakdown for an admin-edited / admin-made order. The discount comes off first; GST follows
+   * `taxRates` (percent of the discounted, taxable value, split CGST / SGST / IGST). If the admin typed a
+   * grand total, the gap to the calculated total is stored as round off so the invoice still balances.
    */
   private async computeAdminAmounts(
-    subtotal: number,
+    lineAmounts: number[],
     discountAmount: number,
     shippingAmount: number,
     taxRates: { cgst: number; sgst: number; igst: number },
     totalOverride?: number,
   ) {
-    const cgstAmount = Math.round(subtotal * taxRates.cgst) / 100;
-    const sgstAmount = Math.round(subtotal * taxRates.sgst) / 100;
-    const igstAmount = Math.round(subtotal * taxRates.igst) / 100;
-    const taxAmount = cgstAmount + sgstAmount + igstAmount;
-    const rawTotal = Math.max(0, subtotal - discountAmount) + taxAmount + shippingAmount;
+    const subtotal = round2(lineAmounts.reduce((s, a) => s + a, 0));
+    const taxableAmount = round2(Math.max(0, subtotal - discountAmount));
+    // GST is worked out per line and rounded per line (as Tally does), on each line's share of the taxable value.
+    const share = subtotal > 0 ? taxableAmount / subtotal : 0;
+    const gst = (ratePct: number) => round2(lineAmounts.reduce((s, a) => s + round2((a * share * ratePct) / 100), 0));
+    const cgstAmount = gst(taxRates.cgst);
+    const sgstAmount = gst(taxRates.sgst);
+    const igstAmount = gst(taxRates.igst);
+    const taxAmount = round2(cgstAmount + sgstAmount + igstAmount);
+    const rawTotal = round2(taxableAmount + taxAmount + shippingAmount);
 
     let totalAmount: number;
     if (totalOverride !== undefined && totalOverride !== null) {
@@ -763,7 +849,7 @@ export class OrdersService {
     }
     totalAmount = Math.round(totalAmount * 100) / 100;
     const roundOffAmount = Math.round((totalAmount - rawTotal) * 100) / 100;
-    return { subtotal, taxAmount, cgstAmount, sgstAmount, igstAmount, shippingAmount, discountAmount, roundOffAmount, totalAmount };
+    return { subtotal, taxableAmount, taxAmount, cgstAmount, sgstAmount, igstAmount, shippingAmount, discountAmount, roundOffAmount, totalAmount };
   }
 
   /** A manual invoice number must not already be on another order. */
@@ -876,7 +962,7 @@ export class OrdersService {
         buyProductId: b.buyProductId,
         freeProductId: b.freeProductId,
         freeTitle: freeTitles.get(b.freeProductId) || 'Free item',
-        quantity: Math.floor((totalQty.get(b.buyProductId) || 0) / Math.max(1, b.buyQuantity)) * Math.max(1, b.freeQuantity || 1),
+        quantity: b.kind === 'CART_VALUE' ? Math.max(1, b.freeQuantity || 1) : Math.floor((totalQty.get(b.buyProductId) || 0) / Math.max(1, b.buyQuantity)) * Math.max(1, b.freeQuantity || 1),
       }))
       .filter((f) => f.quantity > 0);
 
@@ -923,7 +1009,7 @@ export class OrdersService {
     // enforced — an admin can order below a minimum quantity, etc.
     const pricing = await this.adminPricingRules(user.id, dto.shippingAddress?.state, rows);
     const amounts = await this.computeAdminAmounts(
-      subtotal,
+      rows.map((r) => r.totalPrice),
       dto.discountAmount ?? 0,
       dto.shippingAmount ?? pricing.shipping,
       pricing.rates,
@@ -976,11 +1062,12 @@ export class OrdersService {
     }
     const subtotal = rows.reduce((sum, r) => sum + r.totalPrice, 0);
 
-    // Keep the order's own GST rates (as % of subtotal) so the new quantities / prices are taxed the same way.
-    const oldSubtotal = Number(order.subtotal ?? 0);
-    const rate = (amount: any) => (oldSubtotal > 0 ? (Number(amount ?? 0) / oldSubtotal) * 100 : 0);
+    // Keep the order's own GST rates (as % of the value it was taxed on) so the new quantities / prices are taxed
+    // the same way. Older orders were taxed on the whole subtotal and have no taxableAmount stored.
+    const oldBase = Number((order as any).taxableAmount ?? order.subtotal ?? 0);
+    const rate = (amount: any) => (oldBase > 0 ? Math.round((Number(amount ?? 0) / oldBase) * 100 * 1000) / 1000 : 0);
     const amounts = await this.computeAdminAmounts(
-      subtotal,
+      rows.map((r) => r.totalPrice),
       dto.discountAmount ?? Number(order.discountAmount ?? 0),
       dto.shippingAmount ?? Number(order.shippingAmount ?? 0),
       { cgst: rate(order.cgstAmount), sgst: rate(order.sgstAmount), igst: rate(order.igstAmount) },
@@ -1109,6 +1196,7 @@ export class OrdersService {
     await this.notifyOrderStatus(order.userId, order.id, order.orderNumber, status);
     if (status === 'CANCELLED') {
       await this.loyaltyEarningService.restoreOrderCredit(order.userId, order.id).catch((e) => this.logger.error(`Failed to restore wallet credit for ${order.id}: ${e.message}`));
+      await this.releaseCoupon(order.id);
     }
 
     // Award loyalty points on delivery
@@ -1180,7 +1268,20 @@ export class OrdersService {
     return order;
   }
 
-  async cancelOrder(id: string, userId?: string) {
+  /** Gives a cancelled order's coupon use back. Clearing couponId first means it can only happen once. */
+  private async releaseCoupon(orderId: string) {
+    try {
+      const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { couponId: true } });
+      if (!order?.couponId) return;
+      const claimed = await this.prisma.order.updateMany({ where: { id: orderId, couponId: order.couponId }, data: { couponId: null } });
+      if (claimed.count) await this.prisma.coupon.updateMany({ where: { id: order.couponId, usedCount: { gt: 0 } }, data: { usedCount: { decrement: 1 } } });
+    } catch (e) {
+      this.logger.error(`Failed to give back the coupon for order ${orderId}: ${e.message}`);
+    }
+  }
+
+  /** `userId` limits it to that buyer's own order; `actorId` is who did it, for the stock log. */
+  async cancelOrder(id: string, userId?: string, actorId = userId) {
     const order = await this.findById(id, userId);
     if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
       throw new BadRequestException('Cannot cancel this order');
@@ -1202,9 +1303,11 @@ export class OrdersService {
     await this.notifyOrderStatus(updated.userId, updated.id, updated.orderNumber, OrderStatus.CANCELLED);
     await this.loyaltyEarningService.restoreOrderCredit(updated.userId, updated.id).catch((e) => this.logger.error(`Failed to restore wallet credit for ${updated.id}: ${e.message}`));
 
+    await this.releaseCoupon(updated.id);
+
     // Release reserved inventory (or put shipped units back)
     try {
-      await this.inventoryService.applyOrderStatusChange(updated.id, order.status, OrderStatus.CANCELLED, userId);
+      await this.inventoryService.applyOrderStatusChange(updated.id, order.status, OrderStatus.CANCELLED, actorId);
     } catch (err) {
       console.error(`Failed to release stock for order ${updated.id}:`, err.message);
     }
